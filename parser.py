@@ -2422,6 +2422,24 @@ def gate_5_validate_price_sanity(
         action["sl_valid"] = False
         return action
 
+    # A layer can execute at the MARKET (when the zone sits on the wrong side of
+    # the market), so the stop must also be on the correct side of the live price.
+    # Without this check a typo'd stop (e.g. 3590 instead of 3690 on a SELL) is
+    # accepted against the zone's far tier, every layer order is then refused by
+    # the broker with 10016 (Invalid stops), and the layers are silently lost.
+    if live_price is not None and live_price > 0.0:
+        wrong_side = (direction == "BUY" and raw_sl >= live_price) or (
+            direction == "SELL" and raw_sl <= live_price
+        )
+        if wrong_side:
+            logger.warning(
+                f"Gate 5 Sanity Check: Rejected SL {raw_sl} on the wrong side of the live price "
+                f"{live_price} ({direction}). Possible typo!"
+            )
+            action["sl"] = None
+            action["sl_valid"] = False
+            return action
+
     if sl_ref is None:
         # No entry price available (e.g. "Buy now" without zone).
         # Reject obvious missing-digit typos on Gold (< 1000.0)

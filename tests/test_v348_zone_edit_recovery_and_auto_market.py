@@ -88,6 +88,29 @@ def test_gate5_strips_invalid_tp_without_sl():
     assert p_ok.final_tp == 3720.5  # 3720.0 + 0.50 offset
 
 
+def test_gate5_rejects_a_stop_on_the_wrong_side_of_the_market():
+    """A stop the broker will refuse must never reach the order book.
+
+    Live case (Msg 10851, 2026-11-29): a SELL zone far below the market whose
+    edited stop (3590 instead of 3690) sits BELOW the market. The zone tiers are
+    ~100 points away, so the old zone-relative check accepted the stop, every
+    layer order was then refused by the broker with 10016 (Invalid stops), and
+    L2..L4 were silently lost.
+    """
+    p = parser.parse_message("SELL XAUUSD 3666-3679\n\nTP 3661\nTP 3655\nSL 3590")
+    assert p is not None
+    act = parser.finalize_signal_sanity(p, live_price=3667.07)
+    assert act["sl_valid"] is False
+    assert act["sl"] is None
+
+    # A stop on the CORRECT side of the market is kept.
+    p_ok = parser.parse_message("SELL XAUUSD 3666-3679\n\nTP 3661\nTP 3655\nSL 3690")
+    assert p_ok is not None
+    act_ok = parser.finalize_signal_sanity(p_ok, live_price=3667.07)
+    assert act_ok["sl_valid"] is True
+    assert act_ok["sl"] == pytest.approx(3690.0)
+
+
 def test_broker_guard_drops_invalid_tp_in_mt5_executor():
     """MT5Executor drops invalid TP to 0.0 rather than sending a bad request to MT5."""
     ex = MT5Executor(dry_run=True)

@@ -4968,6 +4968,16 @@ async def _handle_trade_management_action(
         "ABORTED_PRICE_GUARD",
     ) and action not in ("ACTION_REACTIVATE", "REACTIVATE"):
         logger.info(f"Ignoring {action}: target signal {target_msg_id} is already terminal ({target_signal.get('status')}).")
+        try:
+            await event.reply(
+                f"⚠️ **Signal {target_msg_id} is already closed — the edit was ignored, so no layers were opened.**\n"
+                f"• Status: `{target_signal.get('status')}`"
+                + (f" (exit: `{target_signal.get('exit_reason_code')}`)" if target_signal.get("exit_reason_code") else "")
+                + "\n• A closed signal is never re-opened — that would re-enter the market after a stop-out.\n"
+                "• Send a NEW message to open a fresh 4-layer signal."
+            )
+        except Exception as exc:  # never let a reply break the edit handler
+            logger.debug(f"Could not notify about the ignored edit of {target_msg_id}: {exc}")
         return
 
     symbol = target_signal.get("symbol", DEFAULT_SYMBOL)
@@ -7150,6 +7160,8 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
                 and ld.get("order_type") != "MARKET"
             ]
 
+            failed_layers: List[str] = []
+            failed_reason = ""
             for l_name, target_px, l_lot, l_tp, c_prefix, l_intent in layer_specs:
                 if slots_left <= 0 or (len(market_tickets) + len(pending_tickets)) >= MAX_ORDERS_PER_SIGNAL:
                     break
@@ -7197,6 +7209,13 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
                         occupied_prices.append(target_px_rounded)
                     layers[l_name] = new_l_rec_a
                     slots_left -= 1
+                else:
+                    # The broker refused this layer (e.g. 10016 Invalid stops). Record
+                    # it so the operator can fix the message instead of wondering
+                    # where the layers went.
+                    failed_layers.append(l_name)
+                    if not failed_reason:
+                        failed_reason = str(getattr(executor, "last_error", "") or "").strip()
 
             placed_any = any(
                 isinstance(ld, dict) and ld.get("status") in ("OPEN", "PENDING", "RUNNER") and ld.get("ticket") is not None
@@ -7204,6 +7223,24 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
             )
             if placed_any:
                 zone_completed = True
+            if failed_layers:
+                # Never let a refused layer vanish silently: tell the operator which
+                # layers are missing and why, so the message can be fixed and the
+                # missing layers placed (while the signal is still open).
+                _reason_txt = failed_reason or "the broker refused the order"
+                logger.warning(
+                    f"[EDIT] Signal {msg_id}: layers not placed -> {failed_layers} ({_reason_txt})"
+                )
+                try:
+                    await notify_saved_messages(
+                        f"⚠️ **Signal {msg_id}: layers NOT placed** — "
+                        f"`{', '.join(failed_layers)}` could not be opened.\n"
+                        f"• Reason: {_reason_txt}\n"
+                        "• Edit the message with a valid stop (and a zone around the market) and the "
+                        "missing layers will be placed while the signal is still open."
+                    )
+                except Exception as exc:
+                    logger.debug(f"Could not notify about the unplaced layers of {msg_id}: {exc}")
 
     saved_sl = _resolve_signal_protected_sl(existing_signal, new_sl, direction)
     signal_updates: Dict[str, Any] = {
