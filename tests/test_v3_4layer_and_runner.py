@@ -134,23 +134,23 @@ def test_allocate_4layer_lots_atomic_budget_cap(monkeypatch):
     ex = MT5Executor(dry_run=True)
     ex.connect()
 
-    # £100 capital -> high_risk_lots=0.18 -> the full 0.09-lot ladder fits
+    # £100 capital -> high_risk_lots=0.10 -> the full 0.09-lot ladder fits
     ex._dry_run_capital = 100.0
     lots_ok, warn_ok = ex.allocate_4layer_lots("XAUUSD.s")
     assert lots_ok == [0.02, 0.02, 0.02, 0.03]
     assert warn_ok is None
 
-    # Already committed 0.12 lots -> 0.06 remaining -> deterministic cap that fills
+    # Already committed 0.06 lots -> 0.04 remaining -> deterministic cap that fills
     # the budget exactly, prioritizing the L4 runner
-    ex._dry_run_ticket_lots = {1: 0.12}
+    ex._dry_run_ticket_lots = {1: 0.06}
     lots_cap4, warn_cap4 = ex.allocate_4layer_lots("XAUUSD.s")
-    assert sum(lots_cap4) == pytest.approx(0.06)
-    assert lots_cap4 == [0.01, 0.01, 0.01, 0.03]
+    assert sum(lots_cap4) == pytest.approx(0.04)
+    assert lots_cap4 == [0.01, 0.01, 0.01, 0.01]
     assert warn_cap4 is not None and "High-Risk Cap applied" in warn_cap4
 
     # 0.02 active open remaining -> execute_4layer_market keeps L1, L2 (0.02 total) while the
     # deeper layers are skipped; meanwhile pending limit zone layers keep full pending lots uncapped.
-    ex._dry_run_ticket_lots = {1: 0.16}
+    ex._dry_run_ticket_lots = {1: 0.08}
     lots_cap3, warn_cap3 = ex.allocate_4layer_lots("XAUUSD.s")
     assert lots_cap3 == [0.01, 0.01, 0.0, 0.0]
     assert warn_cap3 is not None

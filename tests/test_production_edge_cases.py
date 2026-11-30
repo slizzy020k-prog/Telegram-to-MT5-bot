@@ -573,18 +573,18 @@ async def test_professional_risk_guide_thresholds_and_hard_cap(tmp_path, monkeyp
     from mt5_executor import calculate_risk_guide_thresholds
     from tests.test_copier_scenarios import MockTelethonEvent
 
-    # 1. Exact guide rows: the high-risk cap scales as (balance / 50) * 0.09, floored
-    #    to the broker's 0.01 lot step (and never below 0.09 from £50 up).
-    assert calculate_risk_guide_thresholds(50) == {"capital": 50.0, "low_risk_lots": 0.01, "mid_risk_lots": 0.02, "high_risk_lots": 0.09}
-    assert calculate_risk_guide_thresholds(100) == {"capital": 100.0, "low_risk_lots": 0.01, "mid_risk_lots": 0.05, "high_risk_lots": 0.18}
-    assert calculate_risk_guide_thresholds(200) == {"capital": 200.0, "low_risk_lots": 0.02, "mid_risk_lots": 0.10, "high_risk_lots": 0.36}
-    assert calculate_risk_guide_thresholds(500) == {"capital": 500.0, "low_risk_lots": 0.05, "mid_risk_lots": 0.25, "high_risk_lots": 0.90}
-    assert calculate_risk_guide_thresholds(1000) == {"capital": 1000.0, "low_risk_lots": 0.10, "mid_risk_lots": 0.50, "high_risk_lots": 1.80}
+    # 1. Exact Risk Guide rows: every £10 of balance adds 0.01 lots to the high-risk
+    #    cap (and the tiers keep scaling - there is no ceiling).
+    assert calculate_risk_guide_thresholds(50) == {"capital": 50.0, "low_risk_lots": 0.01, "mid_risk_lots": 0.02, "high_risk_lots": 0.05}
+    assert calculate_risk_guide_thresholds(100) == {"capital": 100.0, "low_risk_lots": 0.01, "mid_risk_lots": 0.05, "high_risk_lots": 0.10}
+    assert calculate_risk_guide_thresholds(200) == {"capital": 200.0, "low_risk_lots": 0.02, "mid_risk_lots": 0.10, "high_risk_lots": 0.20}
+    assert calculate_risk_guide_thresholds(500) == {"capital": 500.0, "low_risk_lots": 0.05, "mid_risk_lots": 0.25, "high_risk_lots": 0.50}
+    assert calculate_risk_guide_thresholds(1000) == {"capital": 1000.0, "low_risk_lots": 0.10, "mid_risk_lots": 0.50, "high_risk_lots": 1.00}
 
-    # Custom account amount (£120 -> High Risk = 0.21)
-    assert calculate_risk_guide_thresholds(120) == {"capital": 120.0, "low_risk_lots": 0.01, "mid_risk_lots": 0.06, "high_risk_lots": 0.21}
+    # Custom account amount (£120 -> High Risk = 0.12)
+    assert calculate_risk_guide_thresholds(120) == {"capital": 120.0, "low_risk_lots": 0.01, "mid_risk_lots": 0.06, "high_risk_lots": 0.12}
 
-    # 2. Enforce High Risk Lot Cap for active open buys/sells on a £50 account (High Risk = 0.09 lots)
+    # 2. Enforce High Risk Lot Cap for active open buys/sells on a £50 account (High Risk = 0.05 lots)
     import config
     monkeypatch.setattr(config, "ENFORCE_HIGH_RISK_LOT_CAP", True)
     monkeypatch.setattr(main, "STAGED_MARKET_ENTRY", False)
@@ -602,10 +602,11 @@ async def test_professional_risk_guide_thresholds_and_hard_cap(tmp_path, monkeyp
 
     monkeypatch.setattr(main, "notify_saved_messages", cap_notify)
 
-    # Signal 1 on £50: 4-layer Market Now (0.02+0.02+0.02+0.03 = 0.09 open lots) -> passes Low, Mid & hits the 0.09 High Cap!
+    # Signal 1 on £50: 4-layer Market Now (0.02+0.02+0.02+0.03 = 0.09 requested) is scaled
+    # down to the 0.05 High Cap -> passes Low, Mid & hits the High Cap!
     evt1 = MockTelethonEvent(msg_id=9961, text="Buy now\nTP 3905\nSL 3875")
     await main.handle_new_message(evt1)
-    assert main.executor.get_total_active_lots()["open_lots"] == 0.09
+    assert main.executor.get_total_active_lots()["open_lots"] == 0.05
     assert any("Passed LOW RISK" in a and "Passed MID RISK" in a and "MAX HIGH RISK CAP REACHED" in a for a in alerts)
 
     # Signal 2 on £50: 0.00 active lots available -> Market Now blocked by High Risk Cap
@@ -614,21 +615,21 @@ async def test_professional_risk_guide_thresholds_and_hard_cap(tmp_path, monkeyp
     assert main.state_mgr.get_signal(9962) is None
     assert any("High Risk Lot Cap Reached" in a for a in alerts)
 
-    # Pending limit zone below market still allowed even at the 0.09/0.09 active open cap
+    # Pending limit zone below market still allowed even at the 0.05/0.05 active open cap
     evt_pend = MockTelethonEvent(msg_id=9963, text="Buy 3885-3877\nTP 3895\nSL 3865")
     await main.handle_new_message(evt_pend)
     sig_pend = main.state_mgr.get_signal(9963)
     assert sig_pend is not None and len(sig_pend["pending_tickets"]) == 4
-    assert main.executor.get_total_active_lots()["open_lots"] == 0.09
+    assert main.executor.get_total_active_lots()["open_lots"] == 0.05
 
-    # 3. Atomic partial cap on a GBP 70 account (High Risk = 0.12 lots): the first
+    # 3. Atomic partial cap on a GBP 120 account (High Risk = 0.12 lots): the first
     # signal uses 0.09 (the full ladder), so the SECOND one is only PARTIALLY placed
     # (the allocator scales the layers to the remaining budget) and the third is refused.
     alerts.clear()
-    monkeypatch.setattr(main, "state_mgr", StateManager(tmp_path / "risk_cap_state_70.json"))
+    monkeypatch.setattr(main, "state_mgr", StateManager(tmp_path / "risk_cap_state_120.json"))
     ex80 = MT5Executor(dry_run=True)
     ex80.connect()
-    ex80._dry_run_capital = 70.0
+    ex80._dry_run_capital = 120.0
     monkeypatch.setattr(main, "executor", ex80)
 
     await main.handle_new_message(MockTelethonEvent(msg_id=9964, text="Buy now\nTP 3905\nSL 3875"))
