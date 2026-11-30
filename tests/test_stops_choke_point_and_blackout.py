@@ -142,6 +142,65 @@ def test_take_profit_on_the_wrong_side_of_the_market_is_refused():
     assert ex.last_modify_result["retcode"] == 10016
 
 
+def test_a_profit_stop_is_never_pulled_across_the_entry():
+    """A profit-targeting stop must not be dragged across the entry by the clamp.
+
+    Live case (Msg 10932, 2026-11-30): the copier closed a trade at -GBP 14.81 by
+    pulling a profit lock down across the entry. Here the pull target (bid - the
+    broker minimum) sits BELOW the entry, so the pull is refused and the position
+    keeps the stop it already has.
+    """
+    ex, sent = _executor(None)
+    pos = _pos(sl=3635.00, open_price=3661.20)      # BUY, entry 3661.20
+    ok = _run(ex, sent, pos, sl=3661.30, tick=_tick(3661.50, 3661.60))
+    # bid 3661.50 - 0.40 = 3661.10 would be BELOW the entry 3661.20.
+    assert ok is False
+    assert ex.last_modify_result["retcode"] == 10016
+    assert ex.last_modify_result["sl_ok"] is False
+    assert not sent, "no order may be sent for a stop pulled across the entry"
+
+
+def test_a_sell_profit_stop_is_never_pulled_across_the_entry():
+    """The SELL side is symmetric: a profit stop is not dragged above the entry."""
+    ex, sent = _executor(None)
+    pos = _pos(side=1, sl=3700.00, open_price=3661.20)   # SELL, entry 3661.20
+    ok = _run(ex, sent, pos, sl=3661.10, tick=_tick(3660.90, 3661.00))
+    # ask 3661.00 + 0.40 = 3661.40 would be ABOVE the entry 3661.20.
+    assert ok is False
+    assert ex.last_modify_result["retcode"] == 10016
+    assert not sent
+
+
+def test_a_breakeven_stop_is_never_pulled_below_the_entry():
+    """A stop exactly AT the entry is a breakeven, not a loss: the pull is refused."""
+    ex, sent = _executor(None)
+    pos = _pos(sl=3635.00, open_price=3661.20)      # BUY, entry 3661.20
+    ok = _run(ex, sent, pos, sl=3661.20, tick=_tick(3661.50, 3661.60))
+    # bid 3661.50 - 0.40 = 3661.10 would be BELOW the entry 3661.20.
+    assert ok is False
+    assert ex.last_modify_result["retcode"] == 10016
+    assert not sent
+
+
+def test_a_too_close_stop_that_stays_profitable_is_still_pulled():
+    """The 2026-11-27 tick-race tolerance still applies when the pull stays profitable."""
+    ex, sent = _executor(None)
+    pos = _pos(sl=3875.0, open_price=3890.0)        # BUY, entry 3890.00
+    ok = _run(ex, sent, pos, sl=3895.90, tick=_tick(3896.00, 3896.20))
+    # bid 3896.00 - 0.40 = 3895.60, still above the entry: the pull applies.
+    assert ok is True
+    assert sent[-1]["sl"] == pytest.approx(3895.60)
+
+
+def test_a_position_without_a_stop_is_still_protected_when_the_pull_would_cross_the_entry():
+    """With no stop at all, protection wins over the profit-targeting intent."""
+    ex, sent = _executor(None)
+    pos = _pos(sl=0.0, open_price=3661.20)          # BUY, entry 3661.20, no stop
+    ok = _run(ex, sent, pos, sl=3661.30, tick=_tick(3661.50, 3661.60))
+    assert ok is True
+    assert sent[-1]["sl"] == pytest.approx(3661.10)
+
+
 def test_sell_side_uses_the_ask_and_the_upper_limit():
     ex, sent = _executor(None)
     pos = _pos(side=1, sl=3905.0)                # SELL

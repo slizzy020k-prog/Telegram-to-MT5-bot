@@ -288,6 +288,25 @@ def _int_num(val: Any, default: int = 0) -> int:
     return default
 
 
+def _pull_would_cross_entry(pos_is_buy: bool, candidate_sl: float, pulled_sl: float, entry_price: float) -> bool:
+    """True when pulling a stop out to the broker's minimum distance would drag a
+    PROFIT-targeting stop ACROSS the entry and turn it into a loss-targeting stop.
+
+    Live case (Msg 10932, 2026-11-30): the copier closed a trade at -GBP 14.81 by
+    pulling a profit lock down across the entry while the price was still above it.
+    A pull that crosses the entry is never applied: the position keeps the stop it
+    already has (usually the operator's own), and the breakeven is retried once the
+    trade is back in profit.
+    """
+    if entry_price <= 0.0:
+        return False
+    if pos_is_buy:
+        # A stop AT the entry is a breakeven stop, not a profit lock, but pulling it
+        # below the entry would still turn it into a loss-targeting stop.
+        return candidate_sl >= entry_price and pulled_sl < entry_price
+    return candidate_sl <= entry_price and pulled_sl > entry_price
+
+
 def _mt5_const(name: str, default: int) -> int:
     """Safely read an integer MT5 constant, falling back if mt5 is a MagicMock."""
     return _int_num(getattr(mt5, name, default), default)
@@ -3462,6 +3481,7 @@ class MT5Executor:
 
             cur_sl = round(_num(getattr(p, "sl", 0.0), 0.0), digits)
             cur_tp = round(_num(getattr(p, "tp", 0.0), 0.0), digits)
+            entry_px = _num(getattr(p, "price_open", 0.0), 0.0)
             new_sl = round(float(sl), digits) if sl is not None else cur_sl
             new_tp = round(float(tp), digits) if tp is not None else cur_tp
 
@@ -3518,6 +3538,7 @@ class MT5Executor:
                 ask = bid
             sl_skipped = False
             tp_skipped = False
+            sl_skip_reason = ""
             if bid > 0.0 and ask > 0.0:
                 # A BUY's stop must stay BELOW the bid and its take-profit ABOVE the ask;
                 # a SELL's stop must stay ABOVE the ask and its take-profit BELOW the bid.
@@ -3531,11 +3552,22 @@ class MT5Executor:
                     if (pos_is_buy and new_sl > sl_ref) or (not pos_is_buy and new_sl < sl_ref):
                         # On the wrong side of the market: no stop can be placed there.
                         sl_skipped = True
+                        sl_skip_reason = "candidate stop is on the wrong side of the market"
                     else:
                         pulled = sl_limit
                         if cur_sl > 0.0 and ((pos_is_buy and pulled < cur_sl) or (not pos_is_buy and pulled > cur_sl)):
                             # Pulling it back would loosen the existing protection: keep it.
                             sl_skipped = True
+                            sl_skip_reason = "pulling the stop out would loosen the existing protection"
+                        elif cur_sl > 0.0 and _pull_would_cross_entry(pos_is_buy, new_sl, pulled, entry_px):
+                            # Pulling it out would drag a PROFIT-targeting stop ACROSS the
+                            # entry and turn it into a loss-targeting stop, closing the
+                            # trade at a negative number while it is still recoverable.
+                            # The position keeps the stop it already has; the breakeven is
+                            # retried once the trade is back in profit.
+                            sl_skipped = True
+                            sl_skip_reason = ("pulling the stop out would drag it across the entry "
+                                              "(keeping the current stop until the trade is back in profit)")
                         else:
                             new_sl = pulled
                             sl_changed = abs(new_sl - cur_sl) > 1e-6
@@ -3554,7 +3586,8 @@ class MT5Executor:
             if sl_skipped or tp_skipped:
                 # Refused BEFORE it reached the broker. Report it exactly like a broker
                 # 10016 so the caller backs off and retries once the price has moved.
-                self._log_stops_level_rejection(ticket, "candidate stop too close to the market")
+                self._log_stops_level_rejection(
+                    ticket, sl_skip_reason or "candidate stop too close to the market")
                 if require_both or (sl_skipped and not tp_changed) or (tp_skipped and not sl_changed):
                     self.last_error = "10016 Invalid stops (candidate too close to the market)"
                     self.last_modify_result = {
