@@ -299,7 +299,7 @@ DAILY_LOSS_CLOSE_OPEN_TRADES: bool = _env_bool("DAILY_LOSS_CLOSE_OPEN_TRADES", F
 # Saved Messages with `dailyloss <amount>` / `dailyloss off` (or `/losslimit`).
 # 0.0 = no cutoff. A value the user sets from Telegram always wins over this seed.
 DAILY_LOSS_LIMIT_GBP: float = _env_float(
-    "DAILY_LOSS_LIMIT_GBP", 30.0, min_val=0.0, max_val=100000.0, positive_only=False
+    "DAILY_LOSS_LIMIT_GBP", 0.0, min_val=0.0, max_val=100000.0, positive_only=False
 )
 # Optional floating-loss hard cap: 0.0 = disabled (unlimited). Enable live with /floatcap <1-100>.
 FLOAT_LOSS_FORCE_CLOSE_PCT: float = _env_float(

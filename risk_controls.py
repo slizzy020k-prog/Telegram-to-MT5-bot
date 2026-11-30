@@ -242,8 +242,11 @@ def format_protection_profile_line(
         f"• Protection Profile: TRAILING_PROFILE=`{prof}` | R-Lock: `{r_txt}` "
         f"| Lot Cap: `{lot_txt}` | Daily Loss Pause: `{pause_txt}`"
     )
-    if daily_loss_limit_gbp is not None and _safe_float(daily_loss_limit_gbp) > 0.0:
-        base += f" | Daily Loss Cutoff: `{format_amount(daily_loss_limit_gbp, daily_loss_currency)}`"
+    if daily_loss_limit_gbp is not None:
+        if _safe_float(daily_loss_limit_gbp) > 0.0:
+            base += f" | Daily Loss Cutoff: `{format_amount(daily_loss_limit_gbp, daily_loss_currency)}`"
+        else:
+            base += " | Daily Loss Cutoff: `OFF`"
     # T3 ATR-relative upgrade announcement (opt-in). Absent when the features are
     # disabled, so the shipped/baseline line stays byte-for-byte unchanged.
     mfe_on = bool(getattr(cfg_mod, "DYNAMIC_ATR_MFE_LOCK_ENABLED", False))

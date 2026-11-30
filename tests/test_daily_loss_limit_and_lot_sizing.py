@@ -342,5 +342,10 @@ def test_the_dynamic_ladder_matches_the_shipped_one_at_50():
     assert compute_dynamic_layer_lots_for_balance(50.0, risk_mode="high") == [0.02, 0.02, 0.02, 0.03]
 
 
-def test_the_configured_cutoff_default_is_thirty_pounds(shipped_config):
-    assert config.DAILY_LOSS_LIMIT_GBP == 30.0
+def test_the_shipped_cutoff_default_is_off(shipped_config):
+    """The automatic GBP daily-loss cutoff ships OFF (0.0 = no cutoff).
+
+    It can still be armed for a session from Saved Messages ("dailyloss 30"),
+    which is what the live profile does.
+    """
+    assert config.DAILY_LOSS_LIMIT_GBP == 0.0
