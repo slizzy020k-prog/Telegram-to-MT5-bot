@@ -1013,7 +1013,24 @@ def compute_dynamic_atr_trail_stop(
     # price moves, so the ratchet never lands and the winner decays to scratch.
     clamp_buf = buf if clamp_buffer is None else max(buf, _safe_float(clamp_buffer, 0.0))
     if clamp_buf > 0.0:
-        raw_sl = min(raw_sl, live_price - clamp_buf) if sign > 0 else max(raw_sl, live_price + clamp_buf)
+        # The clamp gives a stop that is TOO CLOSE to the market the tick-race
+        # tolerance it needs to be accepted by the broker (the 2026-11-27 live
+        # evidence: a stop pinned at the broker minimum is refused with 10016 the
+        # moment the price moves, and a refused stop protects nothing).
+        #
+        # It must NEVER turn a PROFIT-targeting stop into a loss-targeting one:
+        # once the price has come back through the entry, pulling the stop down to
+        # "market - clamp" would silently close the trade at a NEGATIVE number
+        # instead of leaving the operator's original stop in place. In that case
+        # the candidate is left untouched; the stops-level choke point then skips
+        # it (it cannot be placed) and the existing stop stands until the trade is
+        # back in profit and a breakeven can be locked again.
+        if sign > 0:
+            pulled = live_price - clamp_buf
+            raw_sl = min(raw_sl, pulled) if pulled >= entry_price else raw_sl
+        else:
+            pulled = live_price + clamp_buf
+            raw_sl = max(raw_sl, pulled) if pulled <= entry_price else raw_sl
     cand_sl = round(raw_sl, digits)
     cur_f = _safe_float(current_sl, 0.0)
     should_upd = True if cur_f <= 0.0 else ((sign * (cand_sl - cur_f)) >= max(1e-6, policy.trail_step_dollars - 1e-9))

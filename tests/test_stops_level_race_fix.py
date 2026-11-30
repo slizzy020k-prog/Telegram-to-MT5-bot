@@ -117,30 +117,47 @@ def _trail(live, entry=3890.0, peak=3895.0, atr=6.0, buf=0.25, clamp=None, curre
     )
 
 
-def test_clamped_candidate_sits_exactly_on_the_broker_minimum_without_the_tolerance():
-    """The old (buggy) behaviour: the stop is pinned to the broker minimum."""
-    res = _trail(live=3890.30, buf=0.25)
-    assert res["candidate_sl"] == pytest.approx(3890.30 - 0.25)
+def test_a_profit_targeting_stop_is_never_pinned_to_the_broker_minimum():
+    """A profit-targeting stop must not be pulled BELOW the entry.
+
+    Live case (Msg 10932): the price came back through the entry, so every
+    profit lock sat above the market. The old clamp pulled the winner down to
+    "market - clamp" and closed the trade at a negative number instead of leaving
+    the operator's original stop in place.
+    """
+    # The trade is UNDERWATER again (live 3889.00 < entry 3890.00) but the peak
+    # still arms the BE lock at 3891.20.
+    res = _trail(live=3889.00, peak=3896.00, buf=0.25)
+    # The BE lock (entry + $1.20) stays untouched instead of being pinned to
+    # 3888.75 (below the 3890.00 entry).
+    assert res["candidate_sl"] == pytest.approx(3891.20)
+    assert res["candidate_sl"] != pytest.approx(3889.00 - 0.25)
+    assert res["candidate_sl"] > 3890.00
 
 
 def test_clamp_buffer_keeps_the_candidate_clear_of_the_price():
-    """With the tolerance the stop survives a price tick inside the broker minimum."""
-    res = _trail(live=3890.30, buf=0.25, clamp=0.40)
-    assert res["candidate_sl"] == pytest.approx(3890.30 - 0.40)
-    assert 3890.30 - res["candidate_sl"] >= 0.40 - 1e-9
+    """With the tolerance the stop survives a price tick inside the broker minimum.
+
+    The market is ABOVE the entry here, so pulling the stop to the closest
+    placeable distance keeps it a PROFIT stop and the clamp applies.
+    """
+    res = _trail(live=3891.00, buf=0.25, clamp=0.40)
+    assert res["candidate_sl"] == pytest.approx(3891.00 - 0.40)
+    assert 3891.00 - res["candidate_sl"] >= 0.40 - 1e-9
+    assert res["candidate_sl"] > 3890.00
 
 
 def test_clamp_buffer_never_moves_the_stop_toward_the_price():
     """A larger clamp distance can only push the stop FURTHER from the price."""
-    tight = _trail(live=3890.30, buf=0.25)["candidate_sl"]
-    loose = _trail(live=3890.30, buf=0.25, clamp=0.40)["candidate_sl"]
+    tight = _trail(live=3891.00, buf=0.25)["candidate_sl"]
+    loose = _trail(live=3891.00, buf=0.25, clamp=0.40)["candidate_sl"]
     assert loose < tight, "a BUY stop further from the price is a lower stop"
 
 
 def test_clamp_buffer_never_loosens_an_existing_protective_stop():
     """Forward-only invariant: a tighter broker SL is never widened by the clamp."""
-    current = 3890.25
-    res = _trail(live=3890.30, buf=0.25, clamp=0.40, current_sl=current)
+    current = 3895.00
+    res = _trail(live=3896.30, buf=0.25, clamp=0.40, current_sl=current)
     assert res["candidate_sl"] < current
     assert res["should_update"] is False, "a clamped candidate must not widen the broker SL"
 
