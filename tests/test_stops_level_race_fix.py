@@ -162,6 +162,29 @@ def test_clamp_buffer_never_loosens_an_existing_protective_stop():
     assert res["should_update"] is False, "a clamped candidate must not widen the broker SL"
 
 
+def test_a_clamped_candidate_may_only_tighten_an_existing_stop():
+    """The sharp forward-only case: the clamp MOVES the candidate and must not widen it.
+
+    The market (3891.00) pulls the BE lock (3891.20) out to 3890.60, which is BELOW
+    the broker stop the position already carries (3890.80). Applying it would widen
+    the protection, so the forward-only guard keeps the existing stop.
+    """
+    current = 3890.80
+    res = _trail(live=3891.00, buf=0.25, clamp=0.40, current_sl=current)
+    assert res["candidate_sl"] == pytest.approx(3891.00 - 0.40)
+    assert res["candidate_sl"] < current
+    assert res["should_update"] is False, "a clamped candidate must not widen the broker SL"
+
+
+def test_a_clamped_candidate_tightens_a_wider_existing_stop():
+    """The same clamp, against a wider broker stop: the candidate may tighten it."""
+    current = 3890.25
+    res = _trail(live=3891.00, buf=0.25, clamp=0.40, current_sl=current)
+    assert res["candidate_sl"] == pytest.approx(3891.00 - 0.40)
+    assert res["candidate_sl"] > current
+    assert res["should_update"] is True
+
+
 def test_clamp_buffer_defaults_to_the_plain_stops_buffer():
     """Backwards compatibility: omitting clamp_buffer keeps the old clamp exactly."""
     with_extra = _trail(live=3890.30, buf=0.25, clamp=0.25)["candidate_sl"]

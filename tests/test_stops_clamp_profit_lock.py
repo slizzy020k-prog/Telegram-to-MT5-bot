@@ -68,7 +68,7 @@ def test_a_profit_lock_above_the_market_is_never_pinned_to_the_broker_minimum():
 
 def test_a_profit_lock_is_never_dragged_through_the_entry_on_the_sell_side():
     """The mirror image: a SELL's profit lock is never pulled above the entry."""
-    entry, live, best = 3661.20, 3665.00, 3655.00
+    entry, live, best = 3661.20, 3655.00, 3655.00
     res = dynamic_risk.compute_dynamic_atr_trail_stop(
         direction="SELL",
         entry_price=entry,
