@@ -185,6 +185,87 @@ def apply_lot_cap_command(cfg_mod: Any, raw_arg: str, risk_status: Dict[str, Any
     return False, _LOT_CAP_USAGE
 
 
+def apply_blackout_command(cfg_mod: Any, raw_arg: str) -> Tuple[bool, str]:
+    """Query or toggle the entry blackout window (ENTRY_BLACKOUT_ENABLED).
+
+    The blackout blocks NEW entries during a fixed UTC window (the daily
+    rollover). It ships OFF and can be switched on/off from Saved Messages.
+    """
+    token = (raw_arg or "").strip().lower()
+    try:
+        start = int(getattr(cfg_mod, "ENTRY_BLACKOUT_UTC_START_HOUR", 0) or 0) % 24
+        end = int(getattr(cfg_mod, "ENTRY_BLACKOUT_UTC_END_HOUR", 2) or 0) % 24
+    except (TypeError, ValueError):
+        start, end = 0, 2
+    window = f"{start:02d}:00-{end:02d}:00 UTC"
+    if not token:
+        if bool(getattr(cfg_mod, "ENTRY_BLACKOUT_ENABLED", False)):
+            return False, (
+                f"⛔ **Entry Blackout:** `ON` — no new entries between {window}.\n"
+                "• Disable: `/blackout off`"
+            )
+        return False, (
+            "⚪ **Entry Blackout:** `OFF` — entries are allowed at any hour.\n"
+            f"• Enable: `/blackout on` (window {window})"
+        )
+    if token in _ON_TOKENS:
+        if cfg_mod is not None:
+            setattr(cfg_mod, "ENTRY_BLACKOUT_ENABLED", True)
+        return True, (
+            f"⛔ **Entry Blackout Enabled → `ON`**\n"
+            f"• No new entries between {window}.\n"
+            "• Disable: `/blackout off`"
+        )
+    if token in _LOT_CAP_OFF_TOKENS:
+        if cfg_mod is not None:
+            setattr(cfg_mod, "ENTRY_BLACKOUT_ENABLED", False)
+        return True, (
+            "⚪ **Entry Blackout Disabled → `OFF`**\n"
+            "• Entries are allowed at any hour.\n"
+            "• Enable: `/blackout on`"
+        )
+    return False, (
+        "⚠️ **Invalid value.** Usage: `/blackout <on|off>`\n"
+        "Examples: `/blackout on` or `/blackout off`."
+    )
+
+
+def apply_auto_adjust_command(cfg_mod: Any, raw_arg: str) -> Tuple[bool, str]:
+    """Query or toggle AUTO_ADJUST_LOTS_TO_BALANCE (balance-based auto sizing)."""
+    token = (raw_arg or "").strip().lower()
+    if not token:
+        if bool(getattr(cfg_mod, "AUTO_ADJUST_LOTS_TO_BALANCE", False)):
+            return False, (
+                "📐 **Auto Balance Lot Sizing:** `ON` — the 4-layer ladder is scaled "
+                "to the live account balance.\n"
+                "• Disable: `/autoadjust off`"
+            )
+        return False, (
+            "⚪ **Auto Balance Lot Sizing:** `OFF` — the fixed `BASE_LAYER_LOTS` ladder is used.\n"
+            "• Enable: `/autoadjust on`"
+        )
+    if token in _ON_TOKENS:
+        if cfg_mod is not None:
+            setattr(cfg_mod, "AUTO_ADJUST_LOTS_TO_BALANCE", True)
+        return True, (
+            "📐 **Auto Balance Lot Sizing Enabled → `ON`**\n"
+            "• The 4-layer ladder now scales to the live account balance.\n"
+            "• Disable: `/autoadjust off`"
+        )
+    if token in _LOT_CAP_OFF_TOKENS:
+        if cfg_mod is not None:
+            setattr(cfg_mod, "AUTO_ADJUST_LOTS_TO_BALANCE", False)
+        return True, (
+            "⚪ **Auto Balance Lot Sizing Disabled → `OFF`**\n"
+            "• The fixed `BASE_LAYER_LOTS` ladder is used.\n"
+            "• Enable: `/autoadjust on`"
+        )
+    return False, (
+        "⚠️ **Invalid value.** Usage: `/autoadjust <on|off>`\n"
+        "Examples: `/autoadjust on` or `/autoadjust off`."
+    )
+
+
 def format_limits_status_lines(cfg_mod: Any, dd_status: Dict[str, Any], risk_status: Dict[str, Any]) -> Dict[str, str]:
     """Build status summary strings for active lots, drawdown guard, and floating-loss cap."""
     snap, dd, rs = read_risk_limits(cfg_mod), (dd_status or {}), (risk_status or {})

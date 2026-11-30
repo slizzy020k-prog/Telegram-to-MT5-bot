@@ -1,0 +1,105 @@
+"""The entry blackout window and the balance-based auto lot sizing.
+
+Both ship OFF and are switched on/off from Saved Messages:
+  /blackout on|off      -> ENTRY_BLACKOUT_ENABLED (blocks new entries in a UTC window)
+  /autoadjust on|off    -> AUTO_ADJUST_LOTS_TO_BALANCE (scales the ladder to the balance)
+"""
+from __future__ import annotations
+
+import pytest
+
+import config
+import main
+import risk_controls
+
+
+def test_the_blackout_ships_off(shipped_config):
+    assert config.ENTRY_BLACKOUT_ENABLED is False
+    assert config.AUTO_ADJUST_LOTS_TO_BALANCE is False
+
+
+def test_the_blackout_command_toggles_the_window():
+    cfg = config
+    changed, reply = risk_controls.apply_blackout_command(cfg, "")
+    assert changed is False
+    assert "OFF" in reply
+
+    changed, reply = risk_controls.apply_blackout_command(cfg, "on")
+    assert changed is True
+    assert cfg.ENTRY_BLACKOUT_ENABLED is True
+    assert "ON" in reply
+
+    changed, reply = risk_controls.apply_blackout_command(cfg, "off")
+    assert changed is True
+    assert cfg.ENTRY_BLACKOUT_ENABLED is False
+    assert "OFF" in reply
+
+    changed, reply = risk_controls.apply_blackout_command(cfg, "bogus")
+    assert changed is False
+    assert "Usage" in reply
+
+
+def test_the_auto_adjust_command_toggles_the_balance_sizing():
+    cfg = config
+    changed, reply = risk_controls.apply_auto_adjust_command(cfg, "")
+    assert changed is False
+    assert "OFF" in reply
+
+    changed, reply = risk_controls.apply_auto_adjust_command(cfg, "on")
+    assert changed is True
+    assert cfg.AUTO_ADJUST_LOTS_TO_BALANCE is True
+    assert "ON" in reply
+
+    changed, reply = risk_controls.apply_auto_adjust_command(cfg, "off")
+    assert changed is True
+    assert cfg.AUTO_ADJUST_LOTS_TO_BALANCE is False
+    assert "OFF" in reply
+
+    changed, reply = risk_controls.apply_auto_adjust_command(cfg, "nonsense")
+    assert changed is False
+    assert "Usage" in reply
+
+
+@pytest.mark.asyncio
+async def test_the_blackout_command_is_reachable_from_saved_messages(tmp_path, monkeypatch):
+    from tests.test_copier_scenarios import MockTelethonEvent
+    from tests.test_unlimited_defaults_and_saved_controls import _reset_main_for_test
+
+    _reset_main_for_test(tmp_path, "blackout_cmd", balance=100.0)
+    monkeypatch.setattr(config, "ENTRY_BLACKOUT_ENABLED", False, raising=False)
+
+    evt_on = MockTelethonEvent(msg_id=91001, text="/blackout on", chat_id="me")
+    await main.handle_saved_messages_command(evt_on)
+    assert config.ENTRY_BLACKOUT_ENABLED is True
+    assert any("Blackout" in r for r in evt_on.replies)
+
+    evt_off = MockTelethonEvent(msg_id=91002, text="/blackout off", chat_id="me")
+    await main.handle_saved_messages_command(evt_off)
+    assert config.ENTRY_BLACKOUT_ENABLED is False
+    assert any("Blackout" in r for r in evt_off.replies)
+
+
+@pytest.mark.asyncio
+async def test_the_auto_adjust_command_is_reachable_from_saved_messages(tmp_path, monkeypatch):
+    from tests.test_copier_scenarios import MockTelethonEvent
+    from tests.test_unlimited_defaults_and_saved_controls import _reset_main_for_test
+
+    _reset_main_for_test(tmp_path, "autoadjust_cmd", balance=100.0)
+    monkeypatch.setattr(config, "AUTO_ADJUST_LOTS_TO_BALANCE", False, raising=False)
+
+    evt_on = MockTelethonEvent(msg_id=91003, text="/autoadjust on", chat_id="me")
+    await main.handle_saved_messages_command(evt_on)
+    assert config.AUTO_ADJUST_LOTS_TO_BALANCE is True
+    assert any("Auto Balance Lot Sizing" in r for r in evt_on.replies)
+
+    evt_off = MockTelethonEvent(msg_id=91004, text="/autoadjust off", chat_id="me")
+    await main.handle_saved_messages_command(evt_off)
+    assert config.AUTO_ADJUST_LOTS_TO_BALANCE is False
+    assert any("Auto Balance Lot Sizing" in r for r in evt_off.replies)
+
+
+def test_the_blackout_window_is_reported(monkeypatch):
+    monkeypatch.setattr(config, "ENTRY_BLACKOUT_UTC_START_HOUR", 1, raising=False)
+    monkeypatch.setattr(config, "ENTRY_BLACKOUT_UTC_END_HOUR", 3, raising=False)
+    _, reply = risk_controls.apply_blackout_command(config, "")
+    assert "01:00-03:00 UTC" in reply

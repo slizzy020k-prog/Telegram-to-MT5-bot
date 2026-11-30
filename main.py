@@ -134,6 +134,8 @@ from startup_checks import (
 )
 from risk_controls import (
     apply_float_cap_command,
+    apply_auto_adjust_command,
+    apply_blackout_command,
     apply_loss_limit_command,
     apply_lot_cap_command,
     format_amount,
@@ -7506,6 +7508,8 @@ _KNOWN_SAVED_COMMANDS = {
     "/rlock", "rlock",
     "/losslimit", "losslimit", "/drawdown", "drawdown", "/ddcap", "ddcap",
     "/lotcap", "lotcap", "/riskcap", "riskcap", "/tradecap", "tradecap",
+    "/blackout", "blackout", "/entryblackout", "entryblackout",
+    "/autoadjust", "autoadjust", "/autolots", "autolots", "/autolotcap", "autolotcap",
     "/dynamicrisk", "dynamicrisk", "/atrsltp", "atrsltp", "/atrrisk", "atrrisk",
     "/atrtrail", "atrtrail", "/dynamictrail", "dynamictrail",
     "/reversal", "reversal", "/gold_reversal", "gold_reversal",
@@ -7530,6 +7534,8 @@ _KNOWN_SAVED_PREFIXES = (
     "/rlock ", "rlock ",
     "/losslimit ", "losslimit ", "/drawdown ", "drawdown ", "/ddcap ", "ddcap ",
     "/lotcap ", "lotcap ", "/riskcap ", "riskcap ", "/tradecap ", "tradecap ",
+    "/blackout ", "blackout ", "/entryblackout ", "entryblackout ",
+    "/autoadjust ", "autoadjust ", "/autolots ", "autolots ", "/autolotcap ", "autolotcap ",
     "/dynamicrisk ", "dynamicrisk ", "/atrsltp ", "atrsltp ", "/atrrisk ", "atrrisk ",
     "/atrtrail ", "atrtrail ", "/dynamictrail ", "dynamictrail ",
     "/reversal ", "reversal ", "/gold_reversal ", "gold_reversal ",
@@ -7986,6 +7992,38 @@ async def handle_saved_messages_command(event: Any) -> None:
             logger.info(
                 f"[/lotcap] ENFORCE_HIGH_RISK_LOT_CAP updated to "
                 f"{bool(getattr(_cfg_mod, 'ENFORCE_HIGH_RISK_LOT_CAP', False))}"
+            )
+        await event.reply(reply_msg)
+        return
+
+    # LIVE CONTROL: /blackout [on|off] — toggle the entry blackout window
+    if text in ("/blackout", "blackout", "/entryblackout", "entryblackout") or text.startswith(
+        ("/blackout ", "blackout ", "/entryblackout ", "entryblackout ")
+    ):
+        _cfg_mod = sys.modules.get("config") or config
+        parts = text.split(maxsplit=1)
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        changed, reply_msg = apply_blackout_command(_cfg_mod, arg)
+        if changed:
+            logger.info(
+                f"[/blackout] ENTRY_BLACKOUT_ENABLED updated to "
+                f"{bool(getattr(_cfg_mod, 'ENTRY_BLACKOUT_ENABLED', False))}"
+            )
+        await event.reply(reply_msg)
+        return
+
+    # LIVE CONTROL: /autoadjust [on|off] — toggle the balance-based auto lot sizing
+    if text in ("/autoadjust", "autoadjust", "/autolots", "autolots", "/autolotcap", "autolotcap") or text.startswith(
+        ("/autoadjust ", "autoadjust ", "/autolots ", "autolots ", "/autolotcap ", "autolotcap ")
+    ):
+        _cfg_mod = sys.modules.get("config") or config
+        parts = text.split(maxsplit=1)
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        changed, reply_msg = apply_auto_adjust_command(_cfg_mod, arg)
+        if changed:
+            logger.info(
+                f"[/autoadjust] AUTO_ADJUST_LOTS_TO_BALANCE updated to "
+                f"{bool(getattr(_cfg_mod, 'AUTO_ADJUST_LOTS_TO_BALANCE', False))}"
             )
         await event.reply(reply_msg)
         return
