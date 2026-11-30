@@ -4,6 +4,50 @@ All autonomous parameter calibrations, FSM/Profit Ratchet upgrades, bug fixes, a
 
 ---
 
+## [2026-11-30] - A stop is NEVER moved across the entry (Msg 10932 live incident)
+
+- **Baseline Commit:** `bddfd7b`
+- **Commits:** `672dc33` (the clamp in `dynamic_risk.py`), `c4aada0` (the broker choke point in
+  `mt5_executor.py`), `740d436` (test sharpening).
+- **Verification:** `886/886` pytest PASS; independent review APPROVE (the reviewed commit
+  `672dc33` alone was REJECTED as release-blocking - it must ship with `c4aada0`); secrets audit
+  clean; pushed non-force, remote hash verified `740d436`; live restart verified (MT5 login
+  36393319, Telegram listening, 0 ERRORs).
+
+### The incident
+A BUY 0.02 @ 3661.20 on XAUUSD.s carried the operator's own stop at 3635.00. The price gave back
+its excursion and came back THROUGH the entry, so every profit-lock candidate (BE 3662.40, MFE
+3662.66, interim floor 3663.02) sat ABOVE the market, where a BUY stop cannot be placed. The
+stops-level clamp (added 2026-11-27 for the broker's tick race) rewrote the winner to
+"market - clamp" = 3651.53, the broker accepted it, and the position was closed 4 seconds later
+for **-GBP 14.81** instead of riding the operator's 3635.00 stop (-GBP 42). The account had GBP 26
+of credit; the loss was avoidable.
+
+### The invariant (both layers)
+A profit-targeting stop is never converted into a loss-targeting one, and a stop is never moved
+across a position's entry:
+
+1. `dynamic_risk.compute_dynamic_atr_trail_stop` - the clamp may only pull a candidate while the
+   pulled value stays on the PROFITABLE side of the entry (`pulled >= entry_price` for a BUY,
+   `<=` for a SELL). Underwater, the candidate is left untouched.
+2. `mt5_executor.modify_position_sltp` - the broker-side pull (a too-close stop is pulled out to
+   `bid/ask -/+ 2x trade_stops_level`) is refused when it would drag the candidate across
+   `p.price_open` (`_pull_would_cross_entry`). A position with NO stop is still protected.
+
+When the price has come back through the entry the candidate stays where it is, the choke point
+refuses it (retcode 10016, no order sent), the operator's/original stop stands, and the breakeven
+is retried as soon as the trade is back in profit.
+
+### Preserved behaviour
+- The 2026-11-27 tick-race tolerance still holds: a pull that stays on the profitable side of the
+  entry is applied unchanged (`live - 2x stops level`).
+- Forward-only (`should_update`) is intact; the forward-only invariant was additionally pinned in
+  the case where the clamp actually MOVES the candidate.
+- The auto-BE path (`entry +/- offset`, then the exact-entry fallback) can no longer be dragged
+  below the entry either - it goes through the same choke point.
+
+---
+
 ## [2026-11-21] — v3.9.0 Remove timer exits, enable R_LOCK, tight-yet-breathable ATR compression
 
 - **Baseline Commit:** `09aa054` (v3.8.2)
