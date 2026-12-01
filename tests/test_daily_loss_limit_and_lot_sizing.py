@@ -318,15 +318,15 @@ async def test_a_zero_percentage_losslimit_does_not_disable_the_gbp_cutoff(tmp_p
 
 
 def test_the_high_risk_cap_scales_proportionally_with_the_balance():
-    # £50 unlocks the full 0.09-lot ladder; the cap then scales with the balance.
-    assert calculate_risk_guide_thresholds(50.0)["high_risk_lots"] == 0.05
-    assert calculate_risk_guide_thresholds(54.13)["high_risk_lots"] == 0.05
-    assert calculate_risk_guide_thresholds(100.0)["high_risk_lots"] == 0.10
-    assert calculate_risk_guide_thresholds(200.0)["high_risk_lots"] == 0.20
-    assert calculate_risk_guide_thresholds(500.0)["high_risk_lots"] == 0.50
-    # The tiers scale without a ceiling: every £10 of balance adds 0.01 lots.
-    assert calculate_risk_guide_thresholds(5000.0)["high_risk_lots"] == 5.00
-    assert calculate_risk_guide_thresholds(10000.0)["high_risk_lots"] == 10.00
+    assert calculate_risk_guide_thresholds(50.0)["high_risk_lots"] == 0.03
+    assert calculate_risk_guide_thresholds(54.13)["high_risk_lots"] == 0.03
+    assert calculate_risk_guide_thresholds(100.0)["high_risk_lots"] == 0.05
+    assert calculate_risk_guide_thresholds(200.0)["high_risk_lots"] == 0.10
+    assert calculate_risk_guide_thresholds(500.0)["high_risk_lots"] == 0.30
+    assert calculate_risk_guide_thresholds(1000.0)["high_risk_lots"] == 0.80
+    # The tiers scale without a ceiling above £1000 (0.80 per £1000 = 0.08 per £100).
+    assert calculate_risk_guide_thresholds(5000.0)["high_risk_lots"] == 4.00
+    assert calculate_risk_guide_thresholds(10000.0)["high_risk_lots"] == 8.00
     # The cap is always a multiple of the broker's 0.01 lot step.
     for bal in (50.0, 54.13, 77.77, 123.45, 999.99):
         cap = calculate_risk_guide_thresholds(bal)["high_risk_lots"]
@@ -342,9 +342,11 @@ def test_the_shipped_ladder_is_the_0_04_lot_vector(shipped_config):
 
 def test_the_dynamic_ladder_follows_the_risk_guide_at_50():
     """With /autoadjust on, the ladder IS the Risk Guide tier for the balance."""
-    assert compute_dynamic_layer_lots_for_balance(50.0, risk_mode="high") == [0.01, 0.01, 0.01, 0.02]
-    assert compute_dynamic_layer_lots_for_balance(100.0, risk_mode="high") == [0.02, 0.02, 0.02, 0.04]
-    assert compute_dynamic_layer_lots_for_balance(1000.0, risk_mode="high") == [0.20, 0.20, 0.20, 0.40]
+    assert compute_dynamic_layer_lots_for_balance(50.0, risk_mode="high") == [0.01, 0.01, 0.01, 0.01]
+    assert compute_dynamic_layer_lots_for_balance(100.0, risk_mode="high") == [0.01, 0.01, 0.01, 0.02]
+    assert compute_dynamic_layer_lots_for_balance(200.0, risk_mode="high") == [0.02, 0.02, 0.02, 0.04]
+    assert compute_dynamic_layer_lots_for_balance(500.0, risk_mode="high") == [0.06, 0.06, 0.06, 0.12]
+    assert compute_dynamic_layer_lots_for_balance(1000.0, risk_mode="high") == [0.16, 0.16, 0.16, 0.32]
 
 
 def test_the_shipped_cutoff_default_is_off(shipped_config):
