@@ -103,3 +103,62 @@ def test_the_blackout_window_is_reported(monkeypatch):
     monkeypatch.setattr(config, "ENTRY_BLACKOUT_UTC_END_HOUR", 3, raising=False)
     _, reply = risk_controls.apply_blackout_command(config, "")
     assert "01:00-03:00 UTC" in reply
+
+
+def test_subset_and_market_stub_do_not_bypass_auto_adjust(monkeypatch):
+    """Regression: max_layers=1 / subset execution must obey AUTO_ADJUST_LOTS_TO_BALANCE
+    instead of pulling stale L1 from BASE_LAYER_LOTS (root cause of Msg 10958 0.10 lot).
+    """
+    from mt5_executor import MT5Executor, ZoneInfo
+
+    monkeypatch.setattr(config, "BASE_LAYER_LOTS", [0.10, 0.01, 0.01, 0.03])
+    monkeypatch.setattr(config, "AUTO_ADJUST_LOTS_TO_BALANCE", True)
+    monkeypatch.setattr(config, "ENFORCE_HIGH_RISK_LOT_CAP", False)
+
+    ex = MT5Executor(dry_run=True)
+    ex.connect()
+    ex._dry_run_capital = 46.38  # £46.38 -> dynamic L1 = 0.01
+
+    mkt_tix, _, mkt_layers = ex.execute_4layer_market("XAUUSD.s", "BUY", max_layers=1)
+    assert len(mkt_tix) == 1
+    assert list(mkt_layers.keys()) == ["L1"]
+    assert mkt_layers["L1"]["lot"] == pytest.approx(0.01)
+
+    zone_tix, zone_pend, zone_layers = ex.execute_4layer_zone(
+        "XAUUSD.s",
+        "BUY",
+        ZoneInfo(top=2650.0, mid=2645.0, bottom=2640.0),
+        sl=2630.0,
+        final_tp=2660.0,
+        max_layers=2,
+    )
+    assert len(mkt_tix) == 1
+    assert len(zone_tix) + len(zone_pend) == 2
+    assert [zone_layers[k]["lot"] for k in ("L1", "L2")] == [0.01, 0.01]
+
+
+def test_shipped_flat_0_01_ladder_places_0_01_on_all_four_layers(shipped_config):
+    """With shipped defaults (AUTO_ADJUST=False, BASE_LAYER_LOTS=[0.01]*4), L1..L4 all get 0.01."""
+    from mt5_executor import MT5Executor, ZoneInfo
+
+    assert shipped_config.BASE_LAYER_LOTS == [0.01, 0.01, 0.01, 0.01]
+    assert shipped_config.AUTO_ADJUST_LOTS_TO_BALANCE is False
+
+    ex = MT5Executor(dry_run=True)
+    ex.connect()
+    ex._dry_run_capital = 50.0
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(config, "ENFORCE_HIGH_RISK_LOT_CAP", False)
+        alloc, warn = ex.allocate_4layer_lots("XAUUSD.s")
+        assert warn is None
+        assert alloc == [0.01, 0.01, 0.01, 0.01]
+
+        _, _, layers = ex.execute_4layer_zone(
+            "XAUUSD.s",
+            "BUY",
+            ZoneInfo(top=2650.0, mid=2645.0, bottom=2640.0),
+            sl=2630.0,
+            final_tp=2660.0,
+        )
+        assert [layers[k]["lot"] for k in ("L1", "L2", "L3", "L4")] == [0.01, 0.01, 0.01, 0.01]

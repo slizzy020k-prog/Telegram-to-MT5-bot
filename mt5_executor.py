@@ -146,7 +146,7 @@ from risk_lifecycle import (
 
 logger = logging.getLogger("copier.mt5")
 
-_DEFAULT_BASE_LOTS: List[float] = [0.02, 0.02, 0.02, 0.03]
+_DEFAULT_BASE_LOTS: List[float] = [0.01, 0.01, 0.01, 0.01]
 _V3_TO_LEGACY_LAYER: Dict[str, str] = {"L1": "TOP", "L2": "MID", "L4": "BOTTOM"}
 
 # Snapshot import-time config bindings so tests monkeypatching either `mt5_executor.<NAME>`
@@ -373,7 +373,7 @@ def scale_layer_lots(
 ) -> List[float]:
     """
     Proportionally scale the 4-layer lot vector and normalize each layer against broker limits.
-    Falls back to [0.02, 0.02, 0.02, 0.03] and multiplier=1.0 on invalid inputs.
+    Falls back to [0.01, 0.01, 0.01, 0.01] and multiplier=1.0 on invalid inputs.
     """
     valid_base: Optional[List[float]] = None
     if isinstance(base_lots, (list, tuple)) and len(base_lots) == 4:
@@ -2349,6 +2349,18 @@ class MT5Executor:
             allow_duplicate_price=allow_duplicate_price,
         )
 
+    def _resolve_base_layer_lots(self) -> List[float]:
+        """Return the active 4-layer base lot vector, respecting AUTO_ADJUST_LOTS_TO_BALANCE."""
+        auto_adj = bool(_cfg("AUTO_ADJUST_LOTS_TO_BALANCE", AUTO_ADJUST_LOTS_TO_BALANCE))
+        if auto_adj and not (self.dry_run and self._dry_run_capital is None):
+            status = self.get_risk_exposure_status()
+            cap = float(status.get("capital", 0.0))
+            return list(compute_dynamic_layer_lots_for_balance(cap))
+        cfg_lots = list(_cfg("BASE_LAYER_LOTS", BASE_LAYER_LOTS))
+        while len(cfg_lots) < len(LAYER_NAMES):
+            cfg_lots.append(0.01)
+        return cfg_lots[: len(LAYER_NAMES)]
+
     def allocate_4layer_lots(
         self,
         symbol: str,
@@ -2364,13 +2376,7 @@ class MT5Executor:
         position ``available_lots`` cap; pending limit/stop layers (False) retain full scaled lots.
         """
         sym_info = self.get_symbol_info(symbol)
-        auto_adj = bool(_cfg("AUTO_ADJUST_LOTS_TO_BALANCE", AUTO_ADJUST_LOTS_TO_BALANCE))
-        if base_lots is None and auto_adj and not (self.dry_run and self._dry_run_capital is None):
-            status = self.get_risk_exposure_status()
-            cap = float(status.get("capital", 0.0))
-            eff_base = compute_dynamic_layer_lots_for_balance(cap)
-        else:
-            eff_base = base_lots if base_lots is not None else _cfg("BASE_LAYER_LOTS", BASE_LAYER_LOTS)
+        eff_base = base_lots if base_lots is not None else self._resolve_base_layer_lots()
         eff_mult = multiplier if multiplier is not None else _cfg("RISK_LOT_MULTIPLIER", RISK_LOT_MULTIPLIER)
         if (
             isinstance(base_lots, (list, tuple))
@@ -2379,9 +2385,7 @@ class MT5Executor:
             and any(_num(v, 0.0) > 0.0 for v in base_lots)
             and any(_num(v, 0.0) == 0.0 for v in base_lots)
         ):
-            cfg_fallback = list(_cfg("BASE_LAYER_LOTS", BASE_LAYER_LOTS))
-            while len(cfg_fallback) < 4:
-                cfg_fallback.append(0.01)
+            cfg_fallback = self._resolve_base_layer_lots()
             filled_base = [
                 _num(base_lots[i], 0.0) if _num(base_lots[i], 0.0) > 0.0 else float(cfg_fallback[i])
                 for i in range(4)
@@ -3053,7 +3057,7 @@ class MT5Executor:
         if len(active_names) >= len(LAYER_NAMES):
             return active_names, (list(base_lots) if base_lots is not None else None)
 
-        cfg_base = list(base_lots) if base_lots is not None else list(_cfg("BASE_LAYER_LOTS", BASE_LAYER_LOTS))
+        cfg_base = list(base_lots) if base_lots is not None else self._resolve_base_layer_lots()
         while len(cfg_base) < len(LAYER_NAMES):
             cfg_base.append(0.01)
         masked_lots = [

@@ -7112,8 +7112,9 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
                     }
                 else:
                     tiers = raw_tiers
+                edit_base_lots = await _mt5_call(executor._resolve_base_layer_lots)
                 rem_base_lots = [
-                    0.0 if (f"L{i + 1}" in layers and layers[f"L{i + 1}"].get("ticket") is not None) else float(BASE_LAYER_LOTS[i])
+                    0.0 if (f"L{i + 1}" in layers and layers[f"L{i + 1}"].get("ticket") is not None) else float(edit_base_lots[i])
                     for i in range(4)
                 ]
                 l1_is_open_market = bool(

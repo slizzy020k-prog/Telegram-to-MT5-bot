@@ -135,9 +135,9 @@ def _is_positive_number(val: Any) -> bool:
 def _parse_base_layer_lots() -> List[float]:
     """
     Parse BASE_LAYER_LOTS (or legacy LAYER_LOTS) into 4 strictly positive floats.
-    Falls back safely to [0.02, 0.02, 0.02, 0.03] on malformed or wrong-length input.
+    Falls back safely to [0.01, 0.01, 0.01, 0.01] on malformed or wrong-length input.
     """
-    default_lots = [0.02, 0.02, 0.02, 0.03]
+    default_lots = [0.01, 0.01, 0.01, 0.01]
     raw_base = os.getenv("BASE_LAYER_LOTS")
     if raw_base and raw_base.strip():
         stripped = raw_base.strip()
@@ -356,7 +356,7 @@ MAGIC_NUMBER: int = _env_int("MAGIC_NUMBER", 777001, min_val=1)
 DEFAULT_SYMBOL: str = (os.getenv("DEFAULT_SYMBOL") or "XAUUSD.s").strip() or "XAUUSD.s"
 
 # Legacy single-price lot setting (retained for backward compatibility)
-SINGLE_PRICE_LOT: float = _env_float("SINGLE_PRICE_LOT", 0.02, min_val=0.01, max_val=100.0, positive_only=True)
+SINGLE_PRICE_LOT: float = _env_float("SINGLE_PRICE_LOT", 0.01, min_val=0.01, max_val=100.0, positive_only=True)
 
 # Seconds between live checks of mt5.terminal_info().trade_allowed
 CHECK_ALGO_TRADING_INTERVAL: int = _env_int("CHECK_ALGO_TRADING_INTERVAL", 30, min_val=1, max_val=3600)

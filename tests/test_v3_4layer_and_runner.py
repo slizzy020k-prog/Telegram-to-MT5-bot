@@ -125,8 +125,8 @@ def test_normalize_lot_to_symbol_and_scale_layer_lots():
     # Proportional scaling [0.01, 0.01, 0.01, 0.02]
     assert scale_layer_lots([0.01, 0.01, 0.01, 0.02], 2.0, sym_std) == [0.02, 0.02, 0.02, 0.04]
     assert scale_layer_lots([0.01, 0.01, 0.01, 0.02], 3.0, sym_std) == [0.03, 0.03, 0.03, 0.06]
-    # Invalid base / multiplier safe fallback -> the shipped 0.09-lot ladder
-    assert scale_layer_lots([0.01, -1.0, 0.01, 0.02], -5.0, sym_std) == [0.02, 0.02, 0.02, 0.03]
+    # Invalid base / multiplier safe fallback -> the shipped 0.04-lot ladder
+    assert scale_layer_lots([0.01, -1.0, 0.01, 0.02], -5.0, sym_std) == [0.01, 0.01, 0.01, 0.01]
 
 
 def test_allocate_4layer_lots_atomic_budget_cap(monkeypatch):
@@ -430,7 +430,7 @@ def test_config_validation_safe_fallbacks(monkeypatch):
         monkeypatch.setenv("DYNAMIC_SLTP_MODE", "INVALID_MODE")
         monkeypatch.setenv("RISK_LOT_MULTIPLIER", "-3")
         importlib.reload(config)
-        assert config.BASE_LAYER_LOTS == [0.02, 0.02, 0.02, 0.03]
+        assert config.BASE_LAYER_LOTS == [0.01, 0.01, 0.01, 0.01]
         assert config.DYNAMIC_SLTP_MODE == "ADAPTIVE"
         assert config.RISK_LOT_MULTIPLIER == 1.0
 

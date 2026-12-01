@@ -333,10 +333,11 @@ def test_the_high_risk_cap_scales_proportionally_with_the_balance():
         assert abs(round(cap / 0.01) * 0.01 - cap) < 1e-9
 
 
-def test_the_shipped_ladder_is_the_0_09_lot_vector(shipped_config):
-    assert config.BASE_LAYER_LOTS == [0.02, 0.02, 0.02, 0.03]
-    assert round(sum(config.BASE_LAYER_LOTS), 2) == 0.09
-    assert config.LAYER_LOTS["L4"] == 0.03
+def test_the_shipped_ladder_is_the_0_04_lot_vector(shipped_config):
+    assert config.BASE_LAYER_LOTS == [0.01, 0.01, 0.01, 0.01]
+    assert round(sum(config.BASE_LAYER_LOTS), 2) == 0.04
+    assert config.LAYER_LOTS["L4"] == 0.01
+    assert config.SINGLE_PRICE_LOT == 0.01
 
 
 def test_the_dynamic_ladder_follows_the_risk_guide_at_50():
