@@ -162,3 +162,53 @@ def test_shipped_flat_0_01_ladder_places_0_01_on_all_four_layers(shipped_config)
             final_tp=2660.0,
         )
         assert [layers[k]["lot"] for k in ("L1", "L2", "L3", "L4")] == [0.01, 0.01, 0.01, 0.01]
+
+
+def test_cap_trades_to_lot_cap_scales_trade_count_by_balance(monkeypatch):
+    """When CAP_TRADES_TO_LOT_CAP is enabled, order count per signal is capped to fit the Risk Guide lot cap."""
+    from mt5_executor import MT5Executor, ZoneInfo
+
+    monkeypatch.setattr(config, "AUTO_ADJUST_LOTS_TO_BALANCE", True)
+    monkeypatch.setattr(config, "ENFORCE_HIGH_RISK_LOT_CAP", True)
+    monkeypatch.setattr(config, "CAP_TRADES_TO_LOT_CAP", True)
+
+    ex = MT5Executor(dry_run=True)
+    ex.connect()
+
+    # £24 -> high_risk_lots=0.01 -> max 1 trade (L1=0.01)
+    ex._dry_run_capital = 24.0
+    _, _, layers_24 = ex.execute_4layer_zone(
+        "XAUUSD.s", "BUY", ZoneInfo(top=2650.0, mid=2645.0, bottom=2640.0), sl=2630.0, final_tp=2660.0
+    )
+    assert list(layers_24.keys()) == ["L1"]
+    assert layers_24["L1"]["lot"] == 0.01
+
+    # £50 -> high_risk_lots=0.03 -> max 3 trades (L1..L3=0.01 each, 0.03 total)
+    ex._dry_run_pending_orders.clear()
+    ex._dry_run_pending_ticket_lots.clear()
+    ex._dry_run_capital = 50.0
+    _, _, layers_50 = ex.execute_4layer_zone(
+        "XAUUSD.s", "BUY", ZoneInfo(top=2650.0, mid=2645.0, bottom=2640.0), sl=2630.0, final_tp=2660.0
+    )
+    assert list(layers_50.keys()) == ["L1", "L2", "L3"]
+    assert [layers_50[k]["lot"] for k in ("L1", "L2", "L3")] == [0.01, 0.01, 0.01]
+
+    # £50 with 0.01 already open -> 0.02 remaining -> max 2 trades (L1, L2)
+    ex._dry_run_pending_orders.clear()
+    ex._dry_run_pending_ticket_lots.clear()
+    ex._dry_run_ticket_lots = {101: 0.01}
+    _, _, layers_50_rem = ex.execute_4layer_zone(
+        "XAUUSD.s", "BUY", ZoneInfo(top=2650.0, mid=2645.0, bottom=2640.0), sl=2630.0, final_tp=2660.0
+    )
+    assert list(layers_50_rem.keys()) == ["L1", "L2"]
+
+    # £100 -> high_risk_lots=0.05 -> all 4 trades ([0.01, 0.01, 0.01, 0.02]) fit
+    ex._dry_run_pending_orders.clear()
+    ex._dry_run_pending_ticket_lots.clear()
+    ex._dry_run_ticket_lots = {}
+    ex._dry_run_capital = 100.0
+    _, _, layers_100 = ex.execute_4layer_zone(
+        "XAUUSD.s", "BUY", ZoneInfo(top=2650.0, mid=2645.0, bottom=2640.0), sl=2630.0, final_tp=2660.0
+    )
+    assert list(layers_100.keys()) == ["L1", "L2", "L3", "L4"]
+    assert [layers_100[k]["lot"] for k in ("L1", "L2", "L3", "L4")] == [0.01, 0.01, 0.01, 0.02]

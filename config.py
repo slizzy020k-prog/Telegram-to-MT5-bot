@@ -285,6 +285,8 @@ ENFORCE_HIGH_RISK_LOT_CAP: bool = _env_bool("ENFORCE_HIGH_RISK_LOT_CAP", False)
 # (max_lots = (balance / 50) * 0.09, floored to the broker's 0.01 lot step, and
 # never below 0.09 from £50 up) -> £100 -> 0.18 | £200 -> 0.36 | £500 -> 0.90
 AUTO_ADJUST_LOTS_TO_BALANCE: bool = _env_bool("AUTO_ADJUST_LOTS_TO_BALANCE", False)
+# Cap the number of trades/layers per signal so total lot volume stays within the Risk Guide lot cap
+CAP_TRADES_TO_LOT_CAP: bool = _env_bool("CAP_TRADES_TO_LOT_CAP", False)
 DAILY_LOSS_PAUSE_PCT: float = _env_float(
     "DAILY_LOSS_PAUSE_PCT", 0.0, min_val=0.0, max_val=100.0, positive_only=False
 )

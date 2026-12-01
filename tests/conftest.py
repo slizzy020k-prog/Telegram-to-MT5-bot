@@ -50,6 +50,7 @@ def _apply_isolated_env() -> None:
     os.environ["SINGLE_PRICE_LOT"] = "0.02"
     os.environ["ENFORCE_HIGH_RISK_LOT_CAP"] = "false"
     os.environ["AUTO_ADJUST_LOTS_TO_BALANCE"] = "false"
+    os.environ["CAP_TRADES_TO_LOT_CAP"] = "false"
     os.environ["DYNAMIC_ATR_MFE_LOCK_TIERS"] = (
         "0.30:0.60,0.50:0.70,0.75:0.78,1.00:0.84,1.40:0.88,1.80:0.91,2.50:0.93"
     )

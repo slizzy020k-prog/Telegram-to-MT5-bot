@@ -27,6 +27,7 @@ from config import (
     CANCEL_PENDING_ON_BE,
     CANCEL_PENDING_ON_PROFIT_LOCK,
     CANCEL_PENDING_ON_TP1,
+    CAP_TRADES_TO_LOT_CAP,
     DAILY_LOSS_PAUSE_PCT,
     DAILY_PNL_CACHE_TTL_SECONDS,
     DEFAULT_SYMBOL,
@@ -184,6 +185,7 @@ _CFG_IMPORT_SNAPSHOT: Dict[str, Any] = {
         "RUNNER_MAX_TP_STAGE",
         "MIN_SL_BUFFER_PIPS",
         "ENFORCE_HIGH_RISK_LOT_CAP",
+        "CAP_TRADES_TO_LOT_CAP",
         "DAILY_LOSS_PAUSE_PCT",
         "EMERGENCY_CUTOFF_LOSS_PCT",
         "FLOAT_LOSS_FORCE_CLOSE_PCT",
@@ -2408,6 +2410,39 @@ class MT5Executor:
             scaled = [full_scaled[i] if _num(base_lots[i], 0.0) > 0.0 else 0.0 for i in range(4)]
         else:
             scaled = scale_layer_lots(eff_base, eff_mult, sym_info)
+
+        cap_trades = bool(_cfg("CAP_TRADES_TO_LOT_CAP", CAP_TRADES_TO_LOT_CAP))
+        if cap_trades and not (self.dry_run and self._dry_run_capital is None):
+            status = self.get_risk_exposure_status()
+            avail = float(status.get("available_lots", 0.0))
+            high_cap = float(status.get("high_risk_lots", 0.0))
+            open_lots = float(status.get("open_lots", 0.0))
+            cap = float(status.get("capital", 0.0))
+            curr = status.get("currency", "GBP")
+            rem = avail
+            capped: List[float] = []
+            dropped_any = False
+            for lot in scaled:
+                if lot > 0.0 and lot <= rem + 1e-9:
+                    capped.append(lot)
+                    rem = round(rem - lot, 6)
+                else:
+                    if lot > 0.0:
+                        dropped_any = True
+                    capped.append(0.0)
+            warn = (
+                f"High Risk Lot Cap Reached ({open_lots:.2f}/{high_cap:.2f} active lots "
+                f"for {cap:.2f} {curr} account)"
+                if sum(capped) <= 0.0
+                else (
+                    f"Trade-count cap applied ({sum(capped):.2f}/{avail:.2f} available lots "
+                    f"within {high_cap:.2f} High-Risk Cap for {cap:.2f} {curr} account)."
+                    if dropped_any
+                    else None
+                )
+            )
+            self.last_allocation_warning = warn
+            return capped, warn
 
         enforce_cap = _cfg("ENFORCE_HIGH_RISK_LOT_CAP", ENFORCE_HIGH_RISK_LOT_CAP)
         if not enforce_cap or (self.dry_run and self._dry_run_capital is None):
