@@ -134,8 +134,8 @@ def test_allocate_4layer_lots_atomic_budget_cap(monkeypatch):
     ex = MT5Executor(dry_run=True)
     ex.connect()
 
-    # £200 capital -> high_risk_lots=0.10 -> the full 0.09-lot ladder fits
-    ex._dry_run_capital = 200.0
+    # £550 capital -> high_risk_lots=0.10 -> the full 0.09-lot ladder fits
+    ex._dry_run_capital = 550.0
     lots_ok, warn_ok = ex.allocate_4layer_lots("XAUUSD.s")
     assert lots_ok == [0.02, 0.02, 0.02, 0.03]
     assert warn_ok is None

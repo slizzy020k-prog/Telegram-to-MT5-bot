@@ -183,35 +183,35 @@ def test_cap_trades_to_lot_cap_scales_trade_count_by_balance(monkeypatch):
     assert list(layers_24.keys()) == ["L1"]
     assert layers_24["L1"]["lot"] == 0.01
 
-    # £50 -> high_risk_lots=0.03 -> max 3 trades (L1..L3=0.01 each, 0.03 total)
+    # £100 -> high_risk_lots=0.02 -> max 2 trades (L1..L2=0.01 each, 0.02 total)
     ex._dry_run_pending_orders.clear()
     ex._dry_run_pending_ticket_lots.clear()
-    ex._dry_run_capital = 50.0
+    ex._dry_run_capital = 100.0
     _, _, layers_50 = ex.execute_4layer_zone(
         "XAUUSD.s", "BUY", ZoneInfo(top=2650.0, mid=2645.0, bottom=2640.0), sl=2630.0, final_tp=2660.0
     )
-    assert list(layers_50.keys()) == ["L1", "L2", "L3"]
-    assert [layers_50[k]["lot"] for k in ("L1", "L2", "L3")] == [0.01, 0.01, 0.01]
+    assert list(layers_50.keys()) == ["L1", "L2"]
+    assert [layers_50[k]["lot"] for k in ("L1", "L2")] == [0.01, 0.01]
 
-    # £50 with 0.01 already open -> 0.02 remaining -> max 2 trades (L1, L2)
+    # £100 with 0.01 already open -> 0.01 remaining -> max 1 trade (L1)
     ex._dry_run_pending_orders.clear()
     ex._dry_run_pending_ticket_lots.clear()
     ex._dry_run_ticket_lots = {101: 0.01}
     _, _, layers_50_rem = ex.execute_4layer_zone(
         "XAUUSD.s", "BUY", ZoneInfo(top=2650.0, mid=2645.0, bottom=2640.0), sl=2630.0, final_tp=2660.0
     )
-    assert list(layers_50_rem.keys()) == ["L1", "L2"]
+    assert list(layers_50_rem.keys()) == ["L1"]
 
-    # £100 -> high_risk_lots=0.05 -> all 4 trades ([0.01, 0.01, 0.01, 0.02]) fit
+    # £200 -> high_risk_lots=0.04 -> all 4 trades ([0.01, 0.01, 0.01, 0.01]) fit
     ex._dry_run_pending_orders.clear()
     ex._dry_run_pending_ticket_lots.clear()
     ex._dry_run_ticket_lots = {}
-    ex._dry_run_capital = 100.0
+    ex._dry_run_capital = 200.0
     _, _, layers_100 = ex.execute_4layer_zone(
         "XAUUSD.s", "BUY", ZoneInfo(top=2650.0, mid=2645.0, bottom=2640.0), sl=2630.0, final_tp=2660.0
     )
     assert list(layers_100.keys()) == ["L1", "L2", "L3", "L4"]
-    assert [layers_100[k]["lot"] for k in ("L1", "L2", "L3", "L4")] == [0.01, 0.01, 0.01, 0.02]
+    assert [layers_100[k]["lot"] for k in ("L1", "L2", "L3", "L4")] == [0.01, 0.01, 0.01, 0.01]
 
 
 @pytest.mark.asyncio

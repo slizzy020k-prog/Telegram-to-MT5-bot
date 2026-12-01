@@ -392,38 +392,43 @@ def scale_layer_lots(
     return [normalize_lot_to_symbol(b * mult, sym_info) for b in valid_base]
 
 
-_HIGH_RISK_ANCHORS: Tuple[Tuple[float, float], ...] = (
-    (0.0, 0.0),
-    (50.0, 0.03),
-    (100.0, 0.05),
-    (200.0, 0.10),
-    (500.0, 0.30),
-    (1000.0, 0.80),
+_RISK_TIER_ANCHORS: Tuple[Tuple[float, float, float, float], ...] = (
+    (0.0, 0.01, 0.01, 0.01),
+    (50.0, 0.01, 0.01, 0.01),
+    (100.0, 0.01, 0.01, 0.02),
+    (200.0, 0.01, 0.03, 0.04),
+    (500.0, 0.03, 0.06, 0.09),
+    (1000.0, 0.06, 0.12, 0.19),
 )
+
+
+def _interp_tier(cap: float, idx: int, slope_above_1000: float) -> float:
+    raw = cap * slope_above_1000
+    for a0, a1 in zip(_RISK_TIER_ANCHORS, _RISK_TIER_ANCHORS[1:]):
+        if cap <= a1[0]:
+            c0, c1 = a0[0], a1[0]
+            v0, v1 = a0[idx], a1[idx]
+            raw = v0 + (cap - c0) / (c1 - c0) * (v1 - v0)
+            break
+    return max(0.01, round(math.floor((raw + 1e-9) / 0.01) * 0.01, 2))
 
 
 def calculate_risk_guide_thresholds(capital: float) -> Dict[str, float]:
     """
-    Professional Risk Guide Calculator for any custom account balance:
-      £50   -> Low: 0.01 | Mid: 0.01 | High: 0.03
-      £100  -> Low: 0.01 | Mid: 0.02 | High: 0.05
-      £200  -> Low: 0.01 | Mid: 0.05 | High: 0.10
-      £500  -> Low: 0.04 | Mid: 0.15 | High: 0.30
-      £1000 -> Low: 0.12 | Mid: 0.40 | High: 0.80
+    Professional Risk Guide Calculator:
+      £50   -> Low: 0.01 | Mid: 0.01 | High: 0.01
+      £100  -> Low: 0.01 | Mid: 0.01 | High: 0.02
+      £200  -> Low: 0.01 | Mid: 0.03 | High: 0.04
+      £500  -> Low: 0.03 | Mid: 0.06 | High: 0.09
+      £1000 -> Low: 0.06 | Mid: 0.12 | High: 0.19
 
     Scales piecewise-linearly between anchors and without a ceiling above £1000
-    (0.80 lots per £1000, i.e. 0.08 lots per £100). All tiers floor to 0.01 lots.
+    (0.19/0.12/0.06 per £1000). All tiers floor to 0.01 lots.
     """
     cap = max(0.0, float(capital or 0.0))
-    raw_high = cap * 0.0008
-    for (c0, l0), (c1, l1) in zip(_HIGH_RISK_ANCHORS, _HIGH_RISK_ANCHORS[1:]):
-        if cap <= c1:
-            raw_high = l0 + (cap - c0) / (c1 - c0) * (l1 - l0)
-            break
-
-    high_risk = max(0.01, round(math.floor((raw_high + 1e-9) / 0.01) * 0.01, 2))
-    mid_risk = max(0.01, round(math.floor((high_risk * 0.50 + 1e-9) / 0.01) * 0.01, 2))
-    low_risk = max(0.01, round(math.floor((high_risk * 0.15 + 1e-9) / 0.01) * 0.01, 2))
+    low_risk = _interp_tier(cap, 1, 0.00006)
+    mid_risk = _interp_tier(cap, 2, 0.00012)
+    high_risk = _interp_tier(cap, 3, 0.00019)
     return {
         "capital": round(cap, 2),
         "low_risk_lots": low_risk,
@@ -435,12 +440,12 @@ def calculate_risk_guide_thresholds(capital: float) -> Dict[str, float]:
 def compute_dynamic_layer_lots_for_balance(capital: float, risk_mode: str = "high") -> List[float]:
     """
     Compute 4-layer lot vector [L1, L2, L3, L4] scaled to live account balance
-    following the user's Professional Risk Guide:
-      £50   -> High: 0.03 -> [0.01, 0.01, 0.01, 0.01]
-      £100  -> High: 0.05 -> [0.01, 0.01, 0.01, 0.02]
-      £200  -> High: 0.10 -> [0.02, 0.02, 0.02, 0.04]
-      £500  -> High: 0.30 -> [0.06, 0.06, 0.06, 0.12]
-      £1000 -> High: 0.80 -> [0.16, 0.16, 0.16, 0.32]
+    using the High-Risk cap:
+      £50   -> High: 0.01 -> [0.01, 0.01, 0.01, 0.01] (capped to 1 trade = 0.01)
+      £100  -> High: 0.02 -> [0.01, 0.01, 0.01, 0.01] (capped to 2 trades = 0.02)
+      £200  -> High: 0.04 -> [0.01, 0.01, 0.01, 0.01]
+      £500  -> High: 0.09 -> [0.02, 0.02, 0.02, 0.03]
+      £1000 -> High: 0.19 -> [0.04, 0.04, 0.04, 0.07]
     (The tiers keep scaling with the balance - there is no ceiling.)
 
     Splits the target lot total into 4 layers with the canonical 1:1:1:2 ratio:

@@ -29,21 +29,21 @@ from tests.test_copier_scenarios import MockTelethonEvent
 @pytest.mark.parametrize(
     "balance, exp_high, exp_mid, exp_low, exp_layers",
     [
-        (50.0, 0.03, 0.01, 0.01, [0.01, 0.01, 0.01, 0.01]),
-        (100.0, 0.05, 0.02, 0.01, [0.01, 0.01, 0.01, 0.02]),
-        (200.0, 0.10, 0.05, 0.01, [0.02, 0.02, 0.02, 0.04]),
-        (500.0, 0.30, 0.15, 0.04, [0.06, 0.06, 0.06, 0.12]),
-        (1000.0, 0.80, 0.40, 0.12, [0.16, 0.16, 0.16, 0.32]),
+        (50.0, 0.01, 0.01, 0.01, [0.01, 0.01, 0.01, 0.01]),
+        (100.0, 0.02, 0.01, 0.01, [0.01, 0.01, 0.01, 0.01]),
+        (200.0, 0.04, 0.03, 0.01, [0.01, 0.01, 0.01, 0.01]),
+        (500.0, 0.09, 0.06, 0.03, [0.02, 0.02, 0.02, 0.03]),
+        (1000.0, 0.19, 0.12, 0.06, [0.04, 0.04, 0.04, 0.07]),
     ],
 )
 def test_user_risk_guide_guideline_tiers(balance, exp_high, exp_mid, exp_low, exp_layers):
     """
     Verify the user's Risk Guide tiers and 4-layer dynamic sizing:
-    £50   -> High: 0.03 | Mid: 0.01 | Low: 0.01 -> [0.01, 0.01, 0.01, 0.01]
-    £100  -> High: 0.05 | Mid: 0.02 | Low: 0.01 -> [0.01, 0.01, 0.01, 0.02]
-    £200  -> High: 0.10 | Mid: 0.05 | Low: 0.01 -> [0.02, 0.02, 0.02, 0.04]
-    £500  -> High: 0.30 | Mid: 0.15 | Low: 0.04 -> [0.06, 0.06, 0.06, 0.12]
-    £1000 -> High: 0.80 | Mid: 0.40 | Low: 0.12 -> [0.16, 0.16, 0.16, 0.32]
+    £50   -> High: 0.01 | Mid: 0.01 | Low: 0.01 -> [0.01, 0.01, 0.01, 0.01]
+    £100  -> High: 0.02 | Mid: 0.01 | Low: 0.01 -> [0.01, 0.01, 0.01, 0.01]
+    £200  -> High: 0.04 | Mid: 0.03 | Low: 0.01 -> [0.01, 0.01, 0.01, 0.01]
+    £500  -> High: 0.09 | Mid: 0.06 | Low: 0.03 -> [0.02, 0.02, 0.02, 0.03]
+    £1000 -> High: 0.19 | Mid: 0.12 | Low: 0.06 -> [0.04, 0.04, 0.04, 0.07]
     """
     thresh = calculate_risk_guide_thresholds(balance)
     assert thresh["high_risk_lots"] == exp_high
@@ -52,7 +52,7 @@ def test_user_risk_guide_guideline_tiers(balance, exp_high, exp_mid, exp_low, ex
 
     dynamic_layers = compute_dynamic_layer_lots_for_balance(balance, risk_mode="high")
     assert dynamic_layers == exp_layers
-    if balance >= 100.0:
+    if balance >= 200.0:
         assert round(sum(dynamic_layers), 2) == exp_high
 
 
@@ -65,30 +65,30 @@ def test_allocate_4layer_lots_adjusts_to_live_balance(monkeypatch):
     ex = MT5Executor(dry_run=True)
     ex.connect()
 
-    # Case A: Live balance = £50 -> base [0.01, 0.01, 0.01, 0.01], capped at 0.03 market -> [0.01, 0.01, 0.01, 0.0]
+    # Case A: Live balance = £50 -> high_risk=0.01 -> [0.01, 0.0, 0.0, 0.0]
     ex._dry_run_capital = 50.0
     ex._dry_run_ticket_lots = {}
     lots_50, warn_50 = ex.allocate_4layer_lots("XAUUSD.s")
-    assert lots_50 == [0.01, 0.01, 0.01, 0.0]
-    assert round(sum(lots_50), 2) == 0.03
+    assert lots_50 == [0.01, 0.0, 0.0, 0.0]
+    assert round(sum(lots_50), 2) == 0.01
 
-    # Case B: Live balance = £100 -> allocates [0.01, 0.01, 0.01, 0.02] (0.05 total)
+    # Case B: Live balance = £100 -> high_risk=0.02 -> [0.01, 0.01, 0.0, 0.0]
     ex._dry_run_capital = 100.0
     lots_100, warn_100 = ex.allocate_4layer_lots("XAUUSD.s")
-    assert lots_100 == [0.01, 0.01, 0.01, 0.02]
-    assert round(sum(lots_100), 2) == 0.05
+    assert lots_100 == [0.01, 0.01, 0.0, 0.0]
+    assert round(sum(lots_100), 2) == 0.02
 
-    # Case C: Live balance = £200 -> allocates [0.02, 0.02, 0.02, 0.04] (0.10 total)
+    # Case C: Live balance = £200 -> allocates [0.01, 0.01, 0.01, 0.01] (0.04 total)
     ex._dry_run_capital = 200.0
     lots_200, warn_200 = ex.allocate_4layer_lots("XAUUSD.s")
-    assert lots_200 == [0.02, 0.02, 0.02, 0.04]
-    assert round(sum(lots_200), 2) == 0.10
+    assert lots_200 == [0.01, 0.01, 0.01, 0.01]
+    assert round(sum(lots_200), 2) == 0.04
 
-    # Case D: Live balance = £500 -> allocates [0.06, 0.06, 0.06, 0.12] (0.30 total)
+    # Case D: Live balance = £500 -> allocates [0.02, 0.02, 0.02, 0.03] (0.09 total)
     ex._dry_run_capital = 500.0
     lots_500, warn_500 = ex.allocate_4layer_lots("XAUUSD.s")
-    assert lots_500 == [0.06, 0.06, 0.06, 0.12]
-    assert round(sum(lots_500), 2) == 0.30
+    assert lots_500 == [0.02, 0.02, 0.02, 0.03]
+    assert round(sum(lots_500), 2) == 0.09
 
 
 # ---------------------------------------------------------------------------
