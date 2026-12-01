@@ -216,7 +216,7 @@ def test_cap_trades_to_lot_cap_scales_trade_count_by_balance(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_manual_human_positions_get_30pip_be_and_atr_trailing(monkeypatch):
-    """Manual human trades (magic=0) receive 30-pip auto-BE and Dynamic ATR trailing SL scaling."""
+    """Manual human trades (magic=0) auto-set SL/TP and receive 30-pip BE + Dynamic ATR SL & TP trailing."""
     from types import SimpleNamespace
     from mt5_executor import MT5Executor
 
@@ -224,43 +224,56 @@ async def test_manual_human_positions_get_30pip_be_and_atr_trailing(monkeypatch)
     monkeypatch.setattr(config, "DYNAMIC_ATR_TRAIL_ENABLED", True)
     monkeypatch.setattr(config, "DYNAMIC_ATR_AUTO_BE_ENABLED", True)
     monkeypatch.setattr(config, "DYNAMIC_ATR_AUTO_BE_PIPS", 30.0)
+    monkeypatch.setattr(config, "DYNAMIC_ATR_TP_TRAIL_ENABLED", True)
+    monkeypatch.setattr(config, "DYNAMIC_ATR_SLTP_ENABLED", True)
 
     ex = MT5Executor(dry_run=True)
     ex.connect()
-    ex._dry_run_ticket_lots = {777001: 0.0}  # register ticket entry for dry-run SL modify
-    ex._dry_run_manual_positions = [
-        SimpleNamespace(
-            ticket=888001,
-            magic=0,
-            symbol="XAUUSD.s",
-            type=0,  # BUY
-            price_open=2650.0,
-            sl=2640.0,
-            tp=0.0,
-            volume=0.01,
-        )
-    ]
+    ex._dry_run_ticket_lots = {777001: 0.0}
+    pos = SimpleNamespace(
+        ticket=888001,
+        magic=0,
+        symbol="XAUUSD.s",
+        type=0,  # BUY
+        price_open=2650.0,
+        sl=0.0,
+        tp=0.0,
+        volume=0.01,
+    )
+    ex._dry_run_manual_positions = [pos]
 
-    modified_sls = []
-    orig_mod = ex.modify_position_sltp
+    modified_calls = []
 
     def _rec_mod(ticket, sl=None, tp=None):
-        modified_sls.append((ticket, sl, tp))
+        modified_calls.append((ticket, sl, tp))
+        if sl is not None:
+            pos.sl = sl
+        if tp is not None:
+            pos.tp = tp
         ex.last_modify_result = {"retcode": 10009, "applied_sl": sl, "applied_tp": tp}
         return True
 
     monkeypatch.setattr(ex, "modify_position_sltp", _rec_mod)
     monkeypatch.setattr(ex, "get_atr", lambda *a, **k: 2.0)
-    monkeypatch.setattr(ex, "get_tick", lambda *a, **k: SimpleNamespace(bid=2654.0, ask=2654.2, time=0))
+    tick_ref = {"bid": 2650.2, "ask": 2650.4}
+    monkeypatch.setattr(ex, "get_tick", lambda *a, **k: SimpleNamespace(bid=tick_ref["bid"], ask=tick_ref["ask"], time=0))
     monkeypatch.setattr(main, "executor", ex)
     main._manual_atr_states.clear()
 
+    # Tick 1 at entry: auto-sets initial SL & TP1
     await main._process_manual_positions_atr_tick()
     assert 888001 in main._manual_atr_states
-    assert modified_sls, "Expected 30-pip BE / ATR trailing SL update on manual BUY +4.00 ($40 pips)"
-    assert modified_sls[-1][0] == 888001
-    assert modified_sls[-1][1] >= 2650.0
-    assert modified_sls[-1][2] is None  # never overwrites human's TP
+    assert pos.sl > 0.0 and pos.sl < 2650.0
+    assert pos.tp > 2650.0
+    assert main._manual_atr_states[888001]["tp_levels"].get("TP2", 0.0) > pos.tp
+
+    # Tick 2 at +4.00 ($40 pips, approaching TP1): 30-pip BE/ATR SL moves >= entry AND TP lifts toward TP2
+    tp1_initial = pos.tp
+    tick_ref["bid"] = max(2654.0, tp1_initial - 0.3)
+    tick_ref["ask"] = tick_ref["bid"] + 0.2
+    await main._process_manual_positions_atr_tick()
+    assert pos.sl >= 2650.0
+    assert pos.tp > tp1_initial
 
     # When manual trade closes, state entry is pruned
     ex._dry_run_manual_positions = []

@@ -4631,7 +4631,7 @@ _manual_atr_states: Dict[int, Dict[str, Any]] = {}
 
 
 async def _process_manual_positions_atr_tick() -> None:
-    """Arm 30-pip auto-BE and Dynamic ATR trailing SL scaling on manual human MT5 positions."""
+    """Auto-set SL/TP if missing, arm 30-pip BE, and run Dynamic ATR SL & TP trailing on manual human MT5 positions."""
     if not bool(getattr(config, "MANAGE_MANUAL_TRADES_ATR", False)):
         return
     manual_positions = await _mt5_call(executor.get_manual_positions, DEFAULT_SYMBOL)
@@ -4650,26 +4650,86 @@ async def _process_manual_positions_atr_tick() -> None:
         cur_tp = float(getattr(pos, "tp", 0.0) or 0.0)
         sig = _manual_atr_states.get(t_int)
         if sig is None:
+            sym_info = await _mt5_call(executor.get_symbol_info, pos_sym)
+            digits = int(getattr(sym_info, "digits", 2) or 2) if sym_info else 2
+            pip_size = await _mt5_call(executor.get_pip_size, pos_sym)
+            _pol_fb = read_dynamic_risk_policy(config)
+            fb_atr = (
+                await _mt5_call(executor.get_atr, pos_sym, _pol_fb.atr_timeframe, _pol_fb.atr_period)
+                if _pol_fb.sltp_enabled
+                else 0.0
+            )
+            atr_tp_dist = compute_atr_fallback_tp_distance(fb_atr, _pol_fb)
+            if atr_tp_dist is not None and atr_tp_dist > 0.0:
+                pip_offset = atr_tp_dist
+                vr = compute_volatility_ratio(fb_atr, _pol_fb)
+                step_list = [round(s * vr, 4) for s in (TP2_STEP_PIPS, TP3_STEP_PIPS, TP4_STEP_PIPS, TP5_STEP_PIPS)]
+            else:
+                pip_offset = FALLBACK_TP1_PIPS * pip_size
+                step_list = None
+            raw_tp1 = (
+                cur_tp
+                if cur_tp > 0.0
+                else (round(entry_px + pip_offset, digits) if pos_dir == "BUY" else round(entry_px - pip_offset, digits))
+            )
+            merged_tps = derive_tp_levels([raw_tp1], direction=pos_dir, pip_size=pip_size, step_pips=step_list)
+            eff_sl, layer_tps, merged_tps = await _mt5_call(
+                executor._prepare_dynamic_sltp_inputs,
+                pos_sym,
+                pos_dir,
+                entry_px,
+                entry_px,
+                cur_sl if cur_sl > 0.0 else None,
+                cur_tp if cur_tp > 0.0 else None,
+                raw_tp1,
+                merged_tps.get("TP2"),
+                merged_tps.get("TP3"),
+                merged_tps.get("TP4"),
+                merged_tps.get("TP5"),
+                merged_tps,
+                pip_size,
+                digits,
+            )
+            target_tp1 = cur_tp if cur_tp > 0.0 else (layer_tps.get("L1") or merged_tps.get("TP1") or raw_tp1)
+            set_sl = eff_sl if (cur_sl <= 0.0 and eff_sl and eff_sl > 0.0) else None
+            set_tp = target_tp1 if (cur_tp <= 0.0 and target_tp1 and target_tp1 > 0.0) else None
+            if set_sl is not None or set_tp is not None:
+                mod_ok = await _mt5_call(executor.modify_position_sltp, t_int, set_sl, set_tp)
+                if mod_ok:
+                    if set_sl is not None:
+                        cur_sl = float(set_sl)
+                    if set_tp is not None:
+                        cur_tp = float(set_tp)
+                    logger.info(
+                        f"🛡️ [MANUAL ATR INIT] #{t_int} ({pos_dir} {pos_sym}): "
+                        f"Auto-set SL={set_sl} TP={set_tp} | TPs={merged_tps}"
+                    )
             sig = {
                 "symbol": pos_sym,
                 "direction": pos_dir,
                 "status": "ACTIVE",
                 "is_manual_trade": True,
-                "sl": cur_sl if cur_sl > 0.0 else None,
-                "broker_sl": cur_sl if cur_sl > 0.0 else None,
+                "sl": cur_sl if cur_sl > 0.0 else eff_sl,
+                "broker_sl": cur_sl if cur_sl > 0.0 else eff_sl,
                 "market_tickets": [t_int],
                 "pending_tickets": [],
-                "tp_levels": {},
+                "runner_ticket": t_int,
+                "runner_tickets": [t_int],
+                "runner_layers": ["L1"],
+                "tp_stage": "TP1",
+                "runner_max_tp_stage": 5,
+                "tp_levels": dict(merged_tps or {}),
                 "layers": {
                     "L1": {
                         "ticket": t_int,
                         "status": "OPEN",
                         "order_type": "MARKET",
                         "entry_price": entry_px,
-                        "sl": cur_sl if cur_sl > 0.0 else None,
-                        "initial_sl": cur_sl if cur_sl > 0.0 else None,
-                        "broker_sl": cur_sl if cur_sl > 0.0 else None,
-                        "tp": cur_tp if cur_tp > 0.0 else None,
+                        "sl": cur_sl if cur_sl > 0.0 else eff_sl,
+                        "initial_sl": cur_sl if cur_sl > 0.0 else eff_sl,
+                        "broker_sl": cur_sl if cur_sl > 0.0 else eff_sl,
+                        "tp": cur_tp if cur_tp > 0.0 else target_tp1,
+                        "tp_stage": "TP1",
                         "lot": float(getattr(pos, "volume", 0.01) or 0.01),
                     }
                 },
@@ -4682,6 +4742,8 @@ async def _process_manual_positions_atr_tick() -> None:
                 lv["sl"] = cur_sl
                 if lv.get("initial_sl") is None:
                     lv["initial_sl"] = cur_sl
+            if cur_tp > 0.0:
+                lv["tp"] = cur_tp
         await _mt5_call(executor.evaluate_dynamic_atr_engine, sig)
 
 
