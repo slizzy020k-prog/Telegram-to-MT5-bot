@@ -4627,6 +4627,64 @@ async def _process_pre_tp1_or_backstop_tick(msg_id: str, sig: Dict[str, Any]) ->
             state_mgr.update_signal(msg_id, sig, chat_id=sig_chat)
 
 
+_manual_atr_states: Dict[int, Dict[str, Any]] = {}
+
+
+async def _process_manual_positions_atr_tick() -> None:
+    """Arm 30-pip auto-BE and Dynamic ATR trailing SL scaling on manual human MT5 positions."""
+    if not bool(getattr(config, "MANAGE_MANUAL_TRADES_ATR", False)):
+        return
+    manual_positions = await _mt5_call(executor.get_manual_positions, DEFAULT_SYMBOL)
+    live_tickets = {int(getattr(p, "ticket", 0) or 0) for p in (manual_positions or []) if getattr(p, "ticket", None)}
+    for stale_t in [t for t in list(_manual_atr_states.keys()) if t not in live_tickets]:
+        _manual_atr_states.pop(stale_t, None)
+
+    for pos in manual_positions or []:
+        t_int = int(getattr(pos, "ticket", 0) or 0)
+        if t_int <= 0:
+            continue
+        pos_sym = getattr(pos, "symbol", DEFAULT_SYMBOL) or DEFAULT_SYMBOL
+        pos_dir = "BUY" if int(getattr(pos, "type", 0)) == 0 else "SELL"
+        entry_px = float(getattr(pos, "price_open", 0.0) or 0.0)
+        cur_sl = float(getattr(pos, "sl", 0.0) or 0.0)
+        cur_tp = float(getattr(pos, "tp", 0.0) or 0.0)
+        sig = _manual_atr_states.get(t_int)
+        if sig is None:
+            sig = {
+                "symbol": pos_sym,
+                "direction": pos_dir,
+                "status": "ACTIVE",
+                "is_manual_trade": True,
+                "sl": cur_sl if cur_sl > 0.0 else None,
+                "broker_sl": cur_sl if cur_sl > 0.0 else None,
+                "market_tickets": [t_int],
+                "pending_tickets": [],
+                "tp_levels": {},
+                "layers": {
+                    "L1": {
+                        "ticket": t_int,
+                        "status": "OPEN",
+                        "order_type": "MARKET",
+                        "entry_price": entry_px,
+                        "sl": cur_sl if cur_sl > 0.0 else None,
+                        "initial_sl": cur_sl if cur_sl > 0.0 else None,
+                        "broker_sl": cur_sl if cur_sl > 0.0 else None,
+                        "tp": cur_tp if cur_tp > 0.0 else None,
+                        "lot": float(getattr(pos, "volume", 0.01) or 0.01),
+                    }
+                },
+            }
+            _manual_atr_states[t_int] = sig
+        else:
+            lv = sig["layers"]["L1"]
+            if cur_sl > 0.0:
+                lv["broker_sl"] = cur_sl
+                lv["sl"] = cur_sl
+                if lv.get("initial_sl") is None:
+                    lv["initial_sl"] = cur_sl
+        await _mt5_call(executor.evaluate_dynamic_atr_engine, sig)
+
+
 async def tp1_proximity_watcher_task() -> None:
     """
     Background loop running every 1.0 second:
@@ -4748,6 +4806,9 @@ async def tp1_proximity_watcher_task() -> None:
                         await _process_runner_active_tick(msg_id, sig)
                     else:
                         await _process_pre_tp1_or_backstop_tick(msg_id, sig)
+
+            if mt5_connected:
+                await _process_manual_positions_atr_tick()
 
         except asyncio.CancelledError:
             break

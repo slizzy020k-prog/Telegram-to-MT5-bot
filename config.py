@@ -696,6 +696,7 @@ DYNAMIC_ATR_RELATIVE_SCALE_MULT: float = _env_float(
 # fed through the same tightest-stop picker. Opt-in (default False). Pip convention is
 # VERIFIED: get_pip_size gold = $0.10, so 30 pips = $3.00 (BE_OFFSET_PIPS 12 -> $1.20).
 DYNAMIC_ATR_AUTO_BE_ENABLED: bool = _env_bool("DYNAMIC_ATR_AUTO_BE_ENABLED", False)
+MANAGE_MANUAL_TRADES_ATR: bool = _env_bool("MANAGE_MANUAL_TRADES_ATR", False)
 DYNAMIC_ATR_AUTO_BE_PIPS: float = _env_float(
     "DYNAMIC_ATR_AUTO_BE_PIPS", 30.0, min_val=0.0, max_val=1000.0
 )

@@ -5977,6 +5977,16 @@ class MT5Executor:
         magic = _cfg("MAGIC_NUMBER", MAGIC_NUMBER)
         return [o for o in self.get_live_orders(symbol) if _int_num(getattr(o, "magic", 0), 0) == magic]
 
+    def get_manual_positions(self, symbol: Optional[str] = None) -> List[Any]:
+        """Retrieve all active MT5 market positions NOT placed by this bot (magic != MAGIC_NUMBER)."""
+        magic = _cfg("MAGIC_NUMBER", MAGIC_NUMBER)
+        if self.dry_run and isinstance(getattr(self, "_dry_run_manual_positions", None), list):
+            return [
+                p for p in self._dry_run_manual_positions
+                if _int_num(getattr(p, "magic", 0), 0) != magic
+            ]
+        return [p for p in self.get_live_positions(symbol) if _int_num(getattr(p, "magic", 0), 0) != magic]
+
     def apply_proximity_close(
         self,
         market_tickets: List[int],

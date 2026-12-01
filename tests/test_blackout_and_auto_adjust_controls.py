@@ -212,3 +212,57 @@ def test_cap_trades_to_lot_cap_scales_trade_count_by_balance(monkeypatch):
     )
     assert list(layers_100.keys()) == ["L1", "L2", "L3", "L4"]
     assert [layers_100[k]["lot"] for k in ("L1", "L2", "L3", "L4")] == [0.01, 0.01, 0.01, 0.02]
+
+
+@pytest.mark.asyncio
+async def test_manual_human_positions_get_30pip_be_and_atr_trailing(monkeypatch):
+    """Manual human trades (magic=0) receive 30-pip auto-BE and Dynamic ATR trailing SL scaling."""
+    from types import SimpleNamespace
+    from mt5_executor import MT5Executor
+
+    monkeypatch.setattr(config, "MANAGE_MANUAL_TRADES_ATR", True)
+    monkeypatch.setattr(config, "DYNAMIC_ATR_TRAIL_ENABLED", True)
+    monkeypatch.setattr(config, "DYNAMIC_ATR_AUTO_BE_ENABLED", True)
+    monkeypatch.setattr(config, "DYNAMIC_ATR_AUTO_BE_PIPS", 30.0)
+
+    ex = MT5Executor(dry_run=True)
+    ex.connect()
+    ex._dry_run_ticket_lots = {777001: 0.0}  # register ticket entry for dry-run SL modify
+    ex._dry_run_manual_positions = [
+        SimpleNamespace(
+            ticket=888001,
+            magic=0,
+            symbol="XAUUSD.s",
+            type=0,  # BUY
+            price_open=2650.0,
+            sl=2640.0,
+            tp=0.0,
+            volume=0.01,
+        )
+    ]
+
+    modified_sls = []
+    orig_mod = ex.modify_position_sltp
+
+    def _rec_mod(ticket, sl=None, tp=None):
+        modified_sls.append((ticket, sl, tp))
+        ex.last_modify_result = {"retcode": 10009, "applied_sl": sl, "applied_tp": tp}
+        return True
+
+    monkeypatch.setattr(ex, "modify_position_sltp", _rec_mod)
+    monkeypatch.setattr(ex, "get_atr", lambda *a, **k: 2.0)
+    monkeypatch.setattr(ex, "get_tick", lambda *a, **k: SimpleNamespace(bid=2654.0, ask=2654.2, time=0))
+    monkeypatch.setattr(main, "executor", ex)
+    main._manual_atr_states.clear()
+
+    await main._process_manual_positions_atr_tick()
+    assert 888001 in main._manual_atr_states
+    assert modified_sls, "Expected 30-pip BE / ATR trailing SL update on manual BUY +4.00 ($40 pips)"
+    assert modified_sls[-1][0] == 888001
+    assert modified_sls[-1][1] >= 2650.0
+    assert modified_sls[-1][2] is None  # never overwrites human's TP
+
+    # When manual trade closes, state entry is pruned
+    ex._dry_run_manual_positions = []
+    await main._process_manual_positions_atr_tick()
+    assert 888001 not in main._manual_atr_states
