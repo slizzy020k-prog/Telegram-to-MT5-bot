@@ -644,6 +644,7 @@ class MT5Executor:
         self._daily_drawdown_ref_balance: Optional[float] = None
         self._daily_drawdown_baseline_date: Optional[str] = None
         self._last_fill_prices: Dict[int, float] = {}
+        self._recent_market_entries: Dict[Tuple[str, str], Tuple[float, float]] = {}
         # Stop actually sent to the broker per ticket. The `sl` argument of an
         # order is only a REQUEST: when it is None the executor computes a
         # fallback stop and the broker holds that one, so the initial risk R
@@ -1823,6 +1824,7 @@ class MT5Executor:
         tp: Optional[float] = None,
         comment: str = "TG Layer Market",
         enforce_risk_cap: bool = True,
+        allow_duplicate_price: bool = False,
     ) -> Optional[int]:
         """Execute an immediate Market Buy or Sell order."""
         ctx = self._prepare_symbol_order_context(
@@ -1846,6 +1848,20 @@ class MT5Executor:
             logger.error(self.last_error)
             return None
         entry_price = round(float(raw_entry), digits)
+
+        if not allow_duplicate_price:
+            recent = self._recent_market_entries.get((resolved_sym, direction_norm))
+            if recent is not None:
+                prev_px, prev_ts = recent
+                cooldown_sec = float(_cfg("DUPLICATE_MARKET_COOLDOWN_SECONDS", 15.0) or 0.0)
+                tol = float(_cfg("PENDING_DUPLICATE_PRICE_TOLERANCE", PENDING_DUPLICATE_PRICE_TOLERANCE) or 0.50)
+                if cooldown_sec > 0.0 and (time.monotonic() - prev_ts) < cooldown_sec and abs(entry_price - prev_px) <= tol:
+                    self.last_error = (
+                        f"Duplicate market {direction_norm} order @ {entry_price} "
+                        f"within {cooldown_sec:.0f}s cooldown (prev @ {prev_px})"
+                    )
+                    logger.warning(f"execute_market_order blocked: {self.last_error}")
+                    return None
 
         final_sl = self._compute_fallback_sl(
             is_buy, entry_price, sl, pip_size, digits, direction_norm, resolved_sym, "Market"
@@ -1888,6 +1904,7 @@ class MT5Executor:
                 self._dry_run_ticket_lots[ticket] = final_lot
             fill_px = _num(getattr(result, "price", 0.0), 0.0) or float(entry_price)
             self._last_fill_prices[ticket] = round(fill_px, digits)
+            self._recent_market_entries[(resolved_sym, direction_norm)] = (round(fill_px, digits), time.monotonic())
             if len(self._last_fill_prices) > 512:
                 self._last_fill_prices = dict(list(self._last_fill_prices.items())[-256:])
             # Record the stop that was actually sent to the broker (the `sl`
@@ -2183,6 +2200,7 @@ class MT5Executor:
         enforce_risk_cap: bool = True,
         exclude_tickets: Optional[Sequence[int]] = None,
         allow_duplicate_price: bool = False,
+        allow_duplicate_market: bool = False,
     ) -> Tuple[Optional[int], str]:
         """
         Place a pending LIMIT or STOP order; if broker rejects because live price is touching
@@ -2247,6 +2265,7 @@ class MT5Executor:
                     tp=tp,
                     comment=market_comment,
                     enforce_risk_cap=enforce_risk_cap,
+                    allow_duplicate_price=allow_duplicate_market,
                 )
                 if mt:
                     return mt, "MARKET"
@@ -2324,6 +2343,7 @@ class MT5Executor:
         enforce_risk_cap: bool = True,
         exclude_tickets: Optional[Sequence[int]] = None,
         allow_duplicate_price: bool = False,
+        allow_duplicate_market: bool = False,
     ) -> Tuple[Optional[int], str]:
         """
         Route a single layer to MARKET, LIMIT, or STOP based on explicit order_intent
@@ -2346,6 +2366,7 @@ class MT5Executor:
                 tp=tp,
                 comment=market_comment,
                 enforce_risk_cap=enforce_risk_cap,
+                allow_duplicate_price=allow_duplicate_market,
             )
             return (t, "MARKET") if t else (None, "FAILED")
 
@@ -2368,6 +2389,7 @@ class MT5Executor:
             enforce_risk_cap=enforce_risk_cap,
             exclude_tickets=exclude_tickets,
             allow_duplicate_price=allow_duplicate_price,
+            allow_duplicate_market=allow_duplicate_market,
         )
 
     def _resolve_base_layer_lots(self) -> List[float]:
@@ -2724,6 +2746,7 @@ class MT5Executor:
                 enforce_risk_cap=enforce_risk_cap,
                 exclude_tickets=eff_exclude,
                 allow_duplicate_price=allow_duplicate_price,
+                allow_duplicate_market=True,
             )
             if t:
                 layer_entry_px: Optional[float] = None

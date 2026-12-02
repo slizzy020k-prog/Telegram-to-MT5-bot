@@ -273,3 +273,54 @@ async def test_exact_msg_9919_typo_tp_then_corrected_edit_lifecycle(tmp_path):
         assert sig3["final_tp"] == 3720.5
         total3 = len(sig3["market_tickets"]) + len(sig3["pending_tickets"])
         assert total3 == 4
+
+
+@pytest.mark.asyncio
+async def test_msg11132_market_entry_typo_zone_edit_does_not_stack_market_orders(tmp_path):
+    """
+    Regression for Msg 11132:
+    1. 'Buy xauusd now' opens L1 MARKET @ 3582.89.
+    2. Edit to 'Buy xauusd 3682-3678\\nTP 3586\\nSL 3565' (typo $100 above live ask):
+       L2..L4 cross market while L1 is already OPEN MARKET -> MUST NOT open 3 more MARKET orders!
+    """
+    _reset_runtime(tmp_path, "msg_11132")
+    main.executor = MT5Executor(dry_run=True)
+    main.executor.connect()
+    tick_live = SimpleNamespace(bid=3582.39, ask=3582.89, time=1700000000)
+    main.executor._dry_run_tick = tick_live
+
+    with patch.object(main, "notify_saved_messages", new_callable=AsyncMock), \
+         patch.object(main.executor, "get_tick", return_value=tick_live):
+
+        await main.handle_new_message(FakeEvent(11132, "Buy xauusd now"))
+        sig1 = main.state_mgr.get_signal(11132, chat_id=-1004369388188)
+        assert sig1 is not None
+        assert len(sig1["market_tickets"]) == 1
+
+        await main.handle_message_edited(
+            FakeEvent(11132, "Buy xauusd 3682-3678\n\nTP 3586\n\nSL 3565")
+        )
+        sig2 = main.state_mgr.get_signal(11132, chat_id=-1004369388188)
+        assert sig2 is not None
+        assert len(sig2["market_tickets"]) == 1
+        assert len(sig2["pending_tickets"]) == 0
+
+
+def test_execute_market_order_duplicate_price_cooldown_guard():
+    """Calling execute_market_order twice at the same price within cooldown blocks the second order."""
+    ex = MT5Executor(dry_run=True)
+    ex.connect()
+    ex._dry_run_tick = SimpleNamespace(bid=3582.39, ask=3582.89, time=1700000000)
+
+    t1 = ex.execute_market_order("XAUUSD.s", "BUY", lot=0.01, sl=3565.0, tp=3586.0)
+    assert t1 is not None
+
+    t2 = ex.execute_market_order("XAUUSD.s", "BUY", lot=0.01, sl=3565.0, tp=3586.0)
+    assert t2 is None
+    assert "Duplicate market" in (ex.last_error or "")
+
+    # Explicit allow_duplicate_price=True bypasses the cooldown for intentional multi-layer splits.
+    t3 = ex.execute_market_order(
+        "XAUUSD.s", "BUY", lot=0.01, sl=3565.0, tp=3586.0, allow_duplicate_price=True
+    )
+    assert t3 is not None

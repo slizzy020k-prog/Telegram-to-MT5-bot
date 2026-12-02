@@ -7261,6 +7261,16 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
                     )
                     for i in range(4)
                 ]
+                has_market_anchor = l1_is_open_market or bool(market_tickets) or edit_market_mask[0]
+                if has_market_anchor:
+                    for i in range(1, 4):
+                        if edit_market_mask[i]:
+                            logger.warning(
+                                f"Skipping edit layer L{i + 1} for msg {msg_id}: "
+                                f"target_price={tiers[f'L{i + 1}']} crosses market while signal already has/opens a MARKET position."
+                            )
+                            rem_base_lots[i] = 0.0
+                            edit_market_mask[i] = False
                 alloc_lots, _ = await _mt5_call(
                     executor.allocate_4layer_lots, symbol, rem_base_lots, None, edit_market_mask
                 )
