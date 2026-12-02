@@ -324,3 +324,35 @@ def test_execute_market_order_duplicate_price_cooldown_guard():
         "XAUUSD.s", "BUY", lot=0.01, sl=3565.0, tp=3586.0, allow_duplicate_price=True
     )
     assert t3 is not None
+
+
+@pytest.mark.asyncio
+async def test_market_now_stub_defaults_sl_minus10_tp_plus5_until_edited(tmp_path):
+    """
+    BUY NOW / SELL NOW with no SL and no TP defaults to SL=-10 and TP=+5,
+    stays open for edit (zone_completed=False), and updates to real SL/TP on edit.
+    """
+    _reset_runtime(tmp_path, "stub_sltp")
+    main.executor = MT5Executor(dry_run=True)
+    main.executor.connect()
+    tick_live = SimpleNamespace(bid=3611.58, ask=3612.08, time=1700000000)
+    main.executor._dry_run_tick = tick_live
+
+    with patch.object(main, "notify_saved_messages", new_callable=AsyncMock), \
+         patch.object(main.executor, "get_tick", return_value=tick_live):
+
+        await main.handle_new_message(FakeEvent(11200, "Buy xauusd now"))
+        sig = main.state_mgr.get_signal(11200, chat_id=-1004369388188)
+        assert sig is not None
+        assert sig["zone_completed"] is False
+        assert sig["sl"] is None
+        assert sig["layers"]["L1"]["initial_sl"] == 3602.08
+        assert sig["layers"]["L1"]["tp"] == 3617.08
+
+        await main.handle_message_edited(
+            FakeEvent(11200, "Buy xauusd now\n\nTP 3620\nTP 3630\n\nSL 3595")
+        )
+        sig_edited = main.state_mgr.get_signal(11200, chat_id=-1004369388188)
+        assert sig_edited["sl"] == 3595.0
+        assert sig_edited["final_tp"] == 3619.5
+        assert sig_edited["layers"]["L1"]["tp"] == 3619.5

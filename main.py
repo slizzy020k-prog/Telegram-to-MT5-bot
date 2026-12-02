@@ -5869,18 +5869,40 @@ async def _handle_new_message_unlocked(event: Any) -> Optional[Tuple[Optional[st
             initial_price = _get_live_entry_price(now_tick, direction)
             staged_entry = bool(STAGED_MARKET_ENTRY)
             is_market_stub = bool(sl is None and not tp_levels) or staged_entry
+            exec_sl = sl
+            exec_final_tp = final_tp
+            exec_raw_tp1 = raw_tp1
+            exec_tp_levels = tp_levels or None
+            if (
+                sl is None
+                and not tp_levels
+                and final_tp is None
+                and raw_tp1 is None
+                and initial_price is not None
+                and float(initial_price) > 0.0
+            ):
+                is_buy_stub = direction.upper() == "BUY"
+                exec_sl = round(float(initial_price) - 10.0, 2) if is_buy_stub else round(float(initial_price) + 10.0, 2)
+                stub_tp = round(float(initial_price) + 5.0, 2) if is_buy_stub else round(float(initial_price) - 5.0, 2)
+                exec_final_tp = stub_tp
+                exec_raw_tp1 = stub_tp
+                exec_tp_levels = {"TP1": stub_tp}
+                logger.info(
+                    f"Market stub defaults applied for Msg ID {msg_id} ({direction} {symbol} @ {initial_price}): "
+                    f"SL={exec_sl} (-10), TP={stub_tp} (+5) until edited."
+                )
             market_tickets, pending_tickets, layers_data = await _mt5_call(
                 executor.execute_4layer_market,
                 symbol=symbol,
                 direction=direction,
-                sl=sl,
-                final_tp=final_tp,
-                raw_tp1=raw_tp1,
+                sl=exec_sl,
+                final_tp=exec_final_tp,
+                raw_tp1=exec_raw_tp1,
                 raw_tp2=raw_tp2,
                 raw_tp3=raw_tp3,
                 raw_tp4=raw_tp4,
                 raw_tp5=raw_tp5,
-                tp_levels=tp_levels or None,
+                tp_levels=exec_tp_levels,
                 max_layers=1 if is_market_stub else MAX_ORDERS_PER_SIGNAL,
             )
             zone_completed = not is_market_stub
