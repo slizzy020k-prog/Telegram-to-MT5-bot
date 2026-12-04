@@ -4813,7 +4813,7 @@ async def tp1_proximity_watcher_task() -> None:
                 await _reconcile_live_mt5_signals(active_signals)
 
             active_signals = state_mgr.get_active_signals()
-            if ENFORCE_HIGH_RISK_LOT_CAP and not executor.dry_run and mt5_connected:
+            if getattr(config, "ENFORCE_HIGH_RISK_LOT_CAP", False) and not executor.dry_run and mt5_connected:
                 signals_with_both = [
                     (mid, s) for mid, s in active_signals
                     if (s.get("market_tickets") or []) and (s.get("pending_tickets") or [])
