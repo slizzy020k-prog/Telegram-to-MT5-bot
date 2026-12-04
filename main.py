@@ -7293,9 +7293,12 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
                             )
                             rem_base_lots[i] = 0.0
                             edit_market_mask[i] = False
-                alloc_lots, _ = await _mt5_call(
-                    executor.allocate_4layer_lots, symbol, rem_base_lots, None, edit_market_mask
-                )
+                if any(v > 0.0 for v in rem_base_lots):
+                    alloc_lots, _ = await _mt5_call(
+                        executor.allocate_4layer_lots, symbol, rem_base_lots, None, edit_market_mask
+                    )
+                else:
+                    alloc_lots = [0.0, 0.0, 0.0, 0.0]
                 layer_specs = [
                     (
                         f"L{i + 1}",

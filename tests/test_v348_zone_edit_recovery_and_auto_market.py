@@ -306,8 +306,8 @@ async def test_msg11132_market_entry_typo_zone_edit_does_not_stack_market_orders
         assert len(sig2["pending_tickets"]) == 0
 
 
-def test_execute_market_order_duplicate_price_cooldown_guard():
-    """Calling execute_market_order twice at the same price within cooldown blocks the second order."""
+def test_execute_market_order_allows_scale_in_up_to_lot_cap():
+    """Legitimate scale-in market orders at the same price are allowed up to Auto Lot Cap."""
     ex = MT5Executor(dry_run=True)
     ex.connect()
     ex._dry_run_tick = SimpleNamespace(bid=3582.39, ask=3582.89, time=1700000000)
@@ -316,14 +316,8 @@ def test_execute_market_order_duplicate_price_cooldown_guard():
     assert t1 is not None
 
     t2 = ex.execute_market_order("XAUUSD.s", "BUY", lot=0.01, sl=3565.0, tp=3586.0)
-    assert t2 is None
-    assert "Duplicate market" in (ex.last_error or "")
-
-    # Explicit allow_duplicate_price=True bypasses the cooldown for intentional multi-layer splits.
-    t3 = ex.execute_market_order(
-        "XAUUSD.s", "BUY", lot=0.01, sl=3565.0, tp=3586.0, allow_duplicate_price=True
-    )
-    assert t3 is not None
+    assert t2 is not None
+    assert t2 != t1
 
 
 @pytest.mark.asyncio

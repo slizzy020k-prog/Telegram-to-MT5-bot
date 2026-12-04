@@ -1849,20 +1849,6 @@ class MT5Executor:
             return None
         entry_price = round(float(raw_entry), digits)
 
-        if not allow_duplicate_price:
-            recent = self._recent_market_entries.get((resolved_sym, direction_norm))
-            if recent is not None:
-                prev_px, prev_ts = recent
-                cooldown_sec = float(_cfg("DUPLICATE_MARKET_COOLDOWN_SECONDS", 15.0) or 0.0)
-                tol = float(_cfg("PENDING_DUPLICATE_PRICE_TOLERANCE", PENDING_DUPLICATE_PRICE_TOLERANCE) or 0.50)
-                if cooldown_sec > 0.0 and (time.monotonic() - prev_ts) < cooldown_sec and abs(entry_price - prev_px) <= tol:
-                    self.last_error = (
-                        f"Duplicate market {direction_norm} order @ {entry_price} "
-                        f"within {cooldown_sec:.0f}s cooldown (prev @ {prev_px})"
-                    )
-                    logger.warning(f"execute_market_order blocked: {self.last_error}")
-                    return None
-
         final_sl = self._compute_fallback_sl(
             is_buy, entry_price, sl, pip_size, digits, direction_norm, resolved_sym, "Market"
         )
