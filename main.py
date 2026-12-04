@@ -5137,6 +5137,12 @@ async def _handle_trade_management_action(
     pending_tickets = list(target_signal.get("pending_tickets", []))
 
     if action in ("ACTION_BREAKEVEN", "BREAKEVEN"):
+        if not market_tickets:
+            logger.info(
+                f"Ignoring {action} for Msg {target_msg_id}: signal has no open market positions "
+                f"(pending={pending_tickets})."
+            )
+            return
         res_be = await _mt5_call(
             executor.apply_signal_breakeven,
             target_signal,
