@@ -193,6 +193,20 @@ def test_cap_trades_to_lot_cap_scales_trade_count_by_balance(monkeypatch):
     assert list(layers_50.keys()) == ["L1", "L2"]
     assert [layers_50[k]["lot"] for k in ("L1", "L2")] == [0.01, 0.01]
 
+    # Active trade at cap (0.01/0.01 on £24) still allows placing a pending LIMIT L1=0.01,
+    # while blocking new MARKET entries.
+    ex._dry_run_pending_orders.clear()
+    ex._dry_run_pending_ticket_lots.clear()
+    ex._dry_run_capital = 24.0
+    ex._dry_run_ticket_lots = {999: 0.01}
+    mk_lim, pd_lim, layers_lim = ex.execute_4layer_zone(
+        "XAUUSD.s", "BUY", ZoneInfo(top=2640.0, mid=2635.0, bottom=2630.0), sl=2620.0, final_tp=2650.0
+    )
+    assert mk_lim == []
+    assert len(pd_lim) == 1
+    assert list(layers_lim.keys()) == ["L1"]
+    assert layers_lim["L1"]["lot"] == 0.01
+
     # £100 with 0.01 already open -> 0.01 remaining -> max 1 trade (L1)
     ex._dry_run_pending_orders.clear()
     ex._dry_run_pending_ticket_lots.clear()

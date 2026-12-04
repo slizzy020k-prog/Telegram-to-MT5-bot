@@ -2424,6 +2424,13 @@ class MT5Executor:
         else:
             scaled = scale_layer_lots(eff_base, eff_mult, sym_info)
 
+        if market_mask is None:
+            is_market = [True, True, True, True]
+        else:
+            is_market = [bool(x) for x in list(market_mask)[:4]]
+            while len(is_market) < 4:
+                is_market.append(True)
+
         cap_trades = bool(_cfg("CAP_TRADES_TO_LOT_CAP", CAP_TRADES_TO_LOT_CAP))
         if cap_trades and not (self.dry_run and self._dry_run_capital is None):
             status = self.get_risk_exposure_status()
@@ -2432,13 +2439,20 @@ class MT5Executor:
             open_lots = float(status.get("open_lots", 0.0))
             cap = float(status.get("capital", 0.0))
             curr = status.get("currency", "GBP")
-            rem = avail
+            # Active MARKET layers compete for remaining active lot cap (`avail`);
+            # pending LIMIT/STOP layers are capped per-signal to `high_cap` so active
+            # open trades on other signals do not block placing pending limits.
+            rem_market = avail
+            rem_signal = high_cap
             capped: List[float] = []
             dropped_any = False
-            for lot in scaled:
-                if lot > 0.0 and lot <= rem + 1e-9:
+            for i, lot in enumerate(scaled):
+                lim = min(rem_market, rem_signal) if is_market[i] else rem_signal
+                if lot > 0.0 and lot <= lim + 1e-9:
                     capped.append(lot)
-                    rem = round(rem - lot, 6)
+                    rem_signal = round(rem_signal - lot, 6)
+                    if is_market[i]:
+                        rem_market = round(rem_market - lot, 6)
                 else:
                     if lot > 0.0:
                         dropped_any = True
@@ -2448,7 +2462,7 @@ class MT5Executor:
                 f"for {cap:.2f} {curr} account)"
                 if sum(capped) <= 0.0
                 else (
-                    f"Trade-count cap applied ({sum(capped):.2f}/{avail:.2f} available lots "
+                    f"Trade-count cap applied ({sum(capped):.2f}/{high_cap:.2f} signal lots "
                     f"within {high_cap:.2f} High-Risk Cap for {cap:.2f} {curr} account)."
                     if dropped_any
                     else None
@@ -2461,13 +2475,6 @@ class MT5Executor:
         if not enforce_cap or (self.dry_run and self._dry_run_capital is None):
             self.last_allocation_warning = None
             return scaled, None
-
-        if market_mask is None:
-            is_market = [True, True, True, True]
-        else:
-            is_market = [bool(x) for x in list(market_mask)[:4]]
-            while len(is_market) < 4:
-                is_market.append(True)
 
         market_requested = round(sum(scaled[i] for i in range(4) if is_market[i]), 6)
         if market_requested <= 0.0:
