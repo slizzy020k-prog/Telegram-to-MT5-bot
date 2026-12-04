@@ -721,6 +721,7 @@ DYNAMIC_ATR_INTERIM_FLOOR_K: float = _env_float(
 )
 
 DYNAMIC_ATR_TP_TRAIL_ENABLED: bool = _env_bool("DYNAMIC_ATR_TP_TRAIL_ENABLED", True)
+DYNAMIC_ATR_TP_LIFT_ALL_LAYERS: bool = _env_bool("DYNAMIC_ATR_TP_LIFT_ALL_LAYERS", False)
 DYNAMIC_ATR_TP_LIFT_ATR_MULT: float = _env_float(
     "DYNAMIC_ATR_TP_LIFT_ATR_MULT", 0.50, min_val=0.05, max_val=5.0, positive_only=True
 )

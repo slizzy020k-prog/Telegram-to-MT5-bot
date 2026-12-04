@@ -350,3 +350,37 @@ async def test_market_now_stub_defaults_sl_minus10_tp_plus5_until_edited(tmp_pat
         assert sig_edited["sl"] == 3595.0
         assert sig_edited["final_tp"] == 3619.5
         assert sig_edited["layers"]["L1"]["tp"] == 3619.5
+
+
+def test_dynamic_atr_tp_lift_all_layers_lifts_bank_tp1(monkeypatch):
+    """When DYNAMIC_ATR_TP_LIFT_ALL_LAYERS=True, BANK_TP1 layers also lift TP with ATR."""
+    import config
+
+    monkeypatch.setattr(config, "DYNAMIC_ATR_TP_TRAIL_ENABLED", True)
+    monkeypatch.setattr(config, "DYNAMIC_ATR_TP_LIFT_ALL_LAYERS", True)
+    monkeypatch.setattr(config, "DYNAMIC_ATR_TP_LIFT_PROGRESS_PCT", 0.35)
+    monkeypatch.setattr(config, "DYNAMIC_ATR_TP1_LIFT_MIN_PROGRESS_PCT", 0.25)
+    monkeypatch.setattr(config, "DYNAMIC_ATR_TP_LIFT_ATR_MULT", 1.50)
+
+    ex = MT5Executor(dry_run=True)
+    ex.connect()
+    tick = SimpleNamespace(bid=3766.0, ask=3766.5, time=1700000000)
+    ex.get_tick = lambda sym: tick
+    ex.get_atr = lambda sym, tf, per: 6.0
+    ex._dry_run_ticket_lots = {901: 0.01, 902: 0.01}
+
+    sig = {
+        "symbol": "XAUUSD.s",
+        "direction": "BUY",
+        "tp_levels": {"TP1": 3768.0, "TP2": 3780.0, "TP3": 3795.0},
+        "final_tp": 3768.0,
+        "layers": {
+            "L1": {"lot": 0.01, "entry_price": 3757.89, "tp": 3768.0, "tp_stage": "TP1", "ticket": 901, "order_type": "MARKET", "status": "OPEN", "role": "BANK_TP1"},
+            "L2": {"lot": 0.01, "entry_price": 3753.17, "tp": 3768.0, "tp_stage": "TP1", "ticket": 902, "order_type": "MARKET", "status": "OPEN", "role": "CORE_RUNNER"},
+        },
+        "market_tickets": [901, 902],
+        "pending_tickets": [],
+    }
+    res = ex.evaluate_dynamic_atr_engine(sig, tick=tick)
+    lifted = {t for t, *_ in res["tp_lifted_tickets"]}
+    assert 901 in lifted and 902 in lifted

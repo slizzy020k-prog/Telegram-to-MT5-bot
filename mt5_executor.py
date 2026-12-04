@@ -57,6 +57,7 @@ from config import (
     DYNAMIC_ATR_TP_LIFT_PROGRESS_PCT,
     DYNAMIC_ATR_TP1_LIFT_MIN_PROGRESS_PCT,
     DYNAMIC_ATR_TP_TRAIL_ENABLED,
+    DYNAMIC_ATR_TP_LIFT_ALL_LAYERS,
     DYNAMIC_ATR_TRAIL_ACTIVATION_CEILING_DOLLARS,
     DYNAMIC_ATR_TRAIL_ACTIVATION_MULT,
     DYNAMIC_ATR_TRAIL_DISTANCE_SCALE_MULT,
@@ -8839,10 +8840,11 @@ class MT5Executor:
 
             # 1) Dynamic Trailing TP
             step_newly_cleared: List[str] = []
+            lift_all_layers = bool(_cfg("DYNAMIC_ATR_TP_LIFT_ALL_LAYERS", DYNAMIC_ATR_TP_LIFT_ALL_LAYERS))
             allow_tp_lift = (
                 not bank_all_tp1
                 and not (bank_single_tp1 and len(open_keys) == 1)
-                and role not in ("BANK_TP1", "LATE_RECOVERY")
+                and (lift_all_layers or role not in ("BANK_TP1", "LATE_RECOVERY"))
             )
             if not allow_tp_lift:
                 if ("TP1" not in seen_cleared) and str(lv.get("tp_stage") or "TP1").strip().upper() != "TP1":
@@ -8863,7 +8865,7 @@ class MT5Executor:
                                 logger.info(f"Demoted layer {lk} ({role}) TP reset to TP1={tp1_target}")
 
             if allow_tp_lift and tp_levels:
-                layer_max_stage = min(2, max_stage) if role == "STAGE2_BANKER" else max_stage
+                layer_max_stage = max_stage if lift_all_layers else (min(2, max_stage) if role == "STAGE2_BANKER" else max_stage)
                 l_stage_str = str(lv.get("tp_stage") or signal_data.get("tp_stage") or "TP1").strip().upper()
                 if l_stage_str.startswith("TP") and l_stage_str[2:].isdigit():
                     l_stage_idx = max(1, min(layer_max_stage, int(l_stage_str[2:])))
