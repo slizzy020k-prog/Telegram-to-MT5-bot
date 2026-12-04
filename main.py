@@ -4813,6 +4813,31 @@ async def tp1_proximity_watcher_task() -> None:
                 await _reconcile_live_mt5_signals(active_signals)
 
             active_signals = state_mgr.get_active_signals()
+            if ENFORCE_HIGH_RISK_LOT_CAP and not executor.dry_run and mt5_connected:
+                signals_with_both = [
+                    (mid, s) for mid, s in active_signals
+                    if (s.get("market_tickets") or []) and (s.get("pending_tickets") or [])
+                ]
+                if signals_with_both:
+                    risk_st = await _mt5_call(executor.get_risk_exposure_status)
+                    if float(risk_st.get("available_lots", 0.0) or 0.0) <= 1e-9:
+                        for mid, s_snap in signals_with_both:
+                            s_chat = s_snap.get("chat_id")
+                            async with _get_signal_lock(s_chat, mid):
+                                cur_s = state_mgr.get_signal(mid, chat_id=s_chat)
+                                if cur_s and (cur_s.get("market_tickets") or []) and (cur_s.get("pending_tickets") or []):
+                                    swept_ids = await _mt5_call(executor.cancel_signal_pending_orders, cur_s)
+                                    if swept_ids:
+                                        state_mgr.update_signal(mid, {"pending_tickets": []}, chat_id=s_chat)
+                                        logger.info(
+                                            f"[LOT CAP SWEEP] Cancelled pending bot layers {swept_ids} for Msg {mid}: "
+                                            f"account reached Max Lot Cap ({risk_st.get('open_lots')}/{risk_st.get('high_risk_lots')})."
+                                        )
+                                        await notify_saved_messages(
+                                            f"🧹 **Max Lot Cap Reached — Cancelled Pending Layers [ID: {mid}]**\n"
+                                            f"• Active Lots: `{risk_st.get('open_lots')}/{risk_st.get('high_risk_lots')}`\n"
+                                            f"• Cancelled Pending Tickets: `{swept_ids}`"
+                                        )
             for msg_id, sig_snap in active_signals:
                 sig_chat = sig_snap.get("chat_id")
                 async with _get_signal_lock(sig_chat, msg_id):
