@@ -395,30 +395,6 @@ try:
 except Exception:
     CHANNEL_IDS = [-1001234567890]
 
-# Channel-scoped Zone Valid Until TP2 + Per-Layer Consolidation Scalp Re-Entry
-_raw_zone_tp2_channels = (os.getenv("ZONE_VALID_UNTIL_TP2_CHAT_IDS") or "").strip()
-try:
-    if not _raw_zone_tp2_channels:
-        ZONE_VALID_UNTIL_TP2_CHAT_IDS: List[Any] = []
-    elif _raw_zone_tp2_channels.startswith("["):
-        ZONE_VALID_UNTIL_TP2_CHAT_IDS = [
-            int(ch) if str(ch).lstrip("-").isdigit() else str(ch).strip()
-            for ch in json.loads(_raw_zone_tp2_channels)
-            if str(ch).strip()
-        ]
-    else:
-        ZONE_VALID_UNTIL_TP2_CHAT_IDS = [
-            int(ch.strip()) if ch.strip().lstrip("-").isdigit() else ch.strip()
-            for ch in _raw_zone_tp2_channels.split(",")
-            if ch.strip()
-        ]
-except Exception:
-    ZONE_VALID_UNTIL_TP2_CHAT_IDS = []
-
-ZONE_SCALP_ENABLED: bool = _env_bool("ZONE_SCALP_ENABLED", False)
-ZONE_SCALP_MAX_REENTRIES: int = _env_int("ZONE_SCALP_MAX_REENTRIES", 2, min_val=0, max_val=10)
-ZONE_SCALP_COOLDOWN_SECONDS: int = _env_int("ZONE_SCALP_COOLDOWN_SECONDS", 180, min_val=0, max_val=3600)
-
 # Saved Messages ("me") telegram notifications & Dry-run mode
 NOTIFY_SAVED_MESSAGES: bool = _env_bool("NOTIFY_SAVED_MESSAGES", True)
 DRY_RUN: bool = _env_bool("DRY_RUN", False)

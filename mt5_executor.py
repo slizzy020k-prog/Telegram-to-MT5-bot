@@ -128,9 +128,7 @@ from config import (
     LIMIT_ENTRY_FRONT_RUN_OFFSET,
     TRAIL_DISTANCE_PIPS,
     TRAIL_STEP_PIPS,
-    ZONE_VALID_UNTIL_TP2_CHAT_IDS,
 )
-from state_manager import _chat_ids_match
 from parser import ZoneInfo, compute_zone_4tiers, derive_tp_levels, merge_tp_levels_for_active_signal
 from dynamic_risk import (
     DynamicRiskPolicy,
@@ -202,7 +200,6 @@ _CFG_IMPORT_SNAPSHOT: Dict[str, Any] = {
         "TIERED_STAGE_BANKING_ENABLED",
         "CANCEL_PENDING_ON_BE",
         "CANCEL_PENDING_ON_PROFIT_LOCK",
-        "ZONE_VALID_UNTIL_TP2_CHAT_IDS",
         "SINGLE_PRICE_CONSOLIDATE_ORDERS",
         "PENDING_DUPLICATE_PRICE_TOLERANCE",
         "PENDING_DUPLICATE_ORDER_TOLERANCE",
@@ -2165,52 +2162,6 @@ class MT5Executor:
             exclude_tickets=exclude_tickets,
             allow_duplicate_price=allow_duplicate_price,
         )
-
-    def _is_zone_valid_until_tp2(
-        self,
-        signal_data: Optional[Dict[str, Any]],
-        *,
-        require_unexpired: bool = True,
-    ) -> bool:
-        """Return True when signal_data is a zone setup in ZONE_VALID_UNTIL_TP2_CHAT_IDS."""
-        if not isinstance(signal_data, dict):
-            return False
-        if not (signal_data.get("is_zone") or signal_data.get("is_zone_order")):
-            return False
-        chat_id = signal_data.get("chat_id")
-        if chat_id is None:
-            return False
-        configured = _cfg("ZONE_VALID_UNTIL_TP2_CHAT_IDS", ZONE_VALID_UNTIL_TP2_CHAT_IDS) or []
-        if not any(_chat_ids_match(chat_id, target) for target in configured):
-            return False
-        if require_unexpired and (
-            signal_data.get("tp2_reached")
-            or signal_data.get("sl_hit")
-            or signal_data.get("zone_expired")
-        ):
-            return False
-        return True
-
-    def _expire_zone_pending_orders_only(self, signal_data: Dict[str, Any]) -> List[int]:
-        """Cancel ONLY unfilled pending LIMIT orders on TP2/SL expiry; NEVER close market positions."""
-        if not isinstance(signal_data, dict):
-            return []
-        signal_data["zone_expired"] = True
-        cancelled: List[int] = []
-        if signal_data.get("pending_tickets"):
-            cancelled = list(self.cancel_signal_pending_orders(signal_data) or [])
-        cancel_set = set(cancelled)
-        signal_data["pending_tickets"] = []
-        layers = signal_data.get("layers")
-        if isinstance(layers, dict):
-            for l_val in layers.values():
-                if not isinstance(l_val, dict):
-                    continue
-                if str(l_val.get("status") or "").strip().upper() == "PENDING":
-                    l_val["status"] = "CANCELLED"
-                elif _int_num(l_val.get("ticket"), 0) in cancel_set:
-                    l_val["status"] = "CANCELLED"
-        return cancelled
 
     def place_stop_order(
         self,
@@ -5586,7 +5537,6 @@ class MT5Executor:
                 bool(_cfg("CANCEL_PENDING_ON_BE", CANCEL_PENDING_ON_BE))
                 and pd_tickets
                 and (mk_tickets or modified_tickets or be_done_set)
-                and not self._is_zone_valid_until_tp2(signal_data)
             ):
                 cancelled_pending = self.cancel_signal_pending_orders(signal_data)
                 cancel_set = set(cancelled_pending) | set(pd_tickets)
@@ -5713,7 +5663,6 @@ class MT5Executor:
             bool(_cfg("CANCEL_PENDING_ON_BE", CANCEL_PENDING_ON_BE))
             and pd_tickets
             and (mk_tickets or modified_tickets or be_done_set)
-            and not self._is_zone_valid_until_tp2(signal_data)
         ):
             cancelled_pending = self.cancel_signal_pending_orders(signal_data)
             signal_data["pending_tickets"] = []
@@ -7069,7 +7018,7 @@ class MT5Executor:
         tiered_on = bool(_cfg("TIERED_STAGE_BANKING_ENABLED", TIERED_STAGE_BANKING_ENABLED))
 
         # 1. Pending order cancellation policy
-        if _cfg("CANCEL_PENDING_ON_TP1", CANCEL_PENDING_ON_TP1) and not self._is_zone_valid_until_tp2(signal_data):
+        if _cfg("CANCEL_PENDING_ON_TP1", CANCEL_PENDING_ON_TP1):
             self.cancel_signal_pending_orders(signal_data)
             signal_data["pending_tickets"] = []
             for l_val in layers.values():
@@ -7594,10 +7543,7 @@ class MT5Executor:
                 signal_data["runner_reversal_ticks"] = 0
                 signal_data["tp2_shortfall_armed"] = False
 
-            if (
-                (not remaining_mkt)
-                or (bool(_cfg("CANCEL_PENDING_ON_TP1", CANCEL_PENDING_ON_TP1)) and signal_data.get("tp1_reached"))
-            ) and not self._is_zone_valid_until_tp2(signal_data):
+            if (not remaining_mkt) or (bool(_cfg("CANCEL_PENDING_ON_TP1", CANCEL_PENDING_ON_TP1)) and signal_data.get("tp1_reached")):
                 self.cancel_signal_pending_orders(signal_data)
                 signal_data["pending_tickets"] = []
                 for l_val in layers.values():
@@ -8984,11 +8930,6 @@ class MT5Executor:
                 for m_idx in range(2, 6):
                     if f"TP{m_idx}" in seen_cleared:
                         signal_data[f"tp{m_idx}_reached"] = True
-                if (
-                    signal_data.get("tp2_reached")
-                    and self._is_zone_valid_until_tp2(signal_data, require_unexpired=False)
-                ):
-                    pending_swept.extend(self._expire_zone_pending_orders_only(signal_data))
 
                 if tp_step.get("should_lift") and tp_step.get("target_tp"):
                     target_tp = round(float(tp_step["target_tp"]), digits)
@@ -9207,13 +9148,8 @@ class MT5Executor:
 
             updated_tickets.append((t_int, lk, cand_sl, trail_step["trail_dist"], trail_step["atr"]))
 
-        if (
-            sweep_pendings
-            and bool(_cfg("CANCEL_PENDING_ON_PROFIT_LOCK", CANCEL_PENDING_ON_PROFIT_LOCK))
-            and signal_data.get("pending_tickets")
-            and not self._is_zone_valid_until_tp2(signal_data)
-        ):
-            pending_swept.extend(list(self.cancel_signal_pending_orders(signal_data) or []))
+        if sweep_pendings and bool(_cfg("CANCEL_PENDING_ON_PROFIT_LOCK", CANCEL_PENDING_ON_PROFIT_LOCK)) and signal_data.get("pending_tickets"):
+            pending_swept = list(self.cancel_signal_pending_orders(signal_data) or [])
 
         for be_ev in be_lock_events:
             be_ev["pending_swept"] = list(pending_swept)

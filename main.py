@@ -109,10 +109,6 @@ from config import (
     DYNAMIC_ATR_TP_TRAIL_ENABLED,
     DYNAMIC_ATR_TP_LIFT_ATR_MULT,
     DYNAMIC_ATR_TP_LIFT_PROGRESS_PCT,
-    ZONE_VALID_UNTIL_TP2_CHAT_IDS,
-    ZONE_SCALP_ENABLED,
-    ZONE_SCALP_MAX_REENTRIES,
-    ZONE_SCALP_COOLDOWN_SECONDS,
 )
 from parser import (
     parse_message,
@@ -655,329 +651,7 @@ _MAIN_CFG_SNAPSHOT: Dict[str, Any] = {
     "DYNAMIC_ATR_TP_TRAIL_ENABLED": DYNAMIC_ATR_TP_TRAIL_ENABLED,
     "DYNAMIC_ATR_TP_LIFT_ATR_MULT": DYNAMIC_ATR_TP_LIFT_ATR_MULT,
     "DYNAMIC_ATR_TP_LIFT_PROGRESS_PCT": DYNAMIC_ATR_TP_LIFT_PROGRESS_PCT,
-    "ZONE_VALID_UNTIL_TP2_CHAT_IDS": ZONE_VALID_UNTIL_TP2_CHAT_IDS,
-    "ZONE_SCALP_ENABLED": ZONE_SCALP_ENABLED,
-    "ZONE_SCALP_MAX_REENTRIES": ZONE_SCALP_MAX_REENTRIES,
-    "ZONE_SCALP_COOLDOWN_SECONDS": ZONE_SCALP_COOLDOWN_SECONDS,
 }
-
-
-def _is_zone_valid_until_tp2(sig: Optional[Dict[str, Any]]) -> bool:
-    """Return True when sig is a zone setup belonging to ZONE_VALID_UNTIL_TP2_CHAT_IDS."""
-    if not isinstance(sig, dict):
-        return False
-    if not (sig.get("is_zone") or sig.get("is_zone_order")):
-        return False
-    chat_id = sig.get("chat_id")
-    if chat_id is None:
-        return False
-    configured = _main_cfg("ZONE_VALID_UNTIL_TP2_CHAT_IDS", ZONE_VALID_UNTIL_TP2_CHAT_IDS) or []
-    return any(_chat_ids_match(chat_id, target) for target in configured)
-
-
-def _zone_still_valid(sig: Optional[Dict[str, Any]]) -> bool:
-    """Return True while a channel-scoped zone setup has not reached TP2, SL, or expiry."""
-    if not _is_zone_valid_until_tp2(sig):
-        return False
-    return not (
-        sig.get("tp2_reached")
-        or sig.get("sl_hit")
-        or sig.get("zone_expired")
-    )
-
-
-async def _expire_zone_pending_only(
-    msg_id: Any,
-    sig: Dict[str, Any],
-    *,
-    reason: str,
-    chat_id: Optional[int | str] = None,
-    set_tp2: bool = False,
-    set_sl: bool = False,
-) -> List[int]:
-    """
-    Expire a zone signal on TP2 or SL:
-    - Cancels ONLY unfilled pending LIMIT orders across all layer slots.
-    - NEVER closes any open market_tickets (open runners/positions stay 100% open).
-    - Sets status='CLOSED' ONLY if no open market_tickets remain.
-    """
-    sig["zone_expired"] = True
-    if set_tp2:
-        sig["tp2_reached"] = True
-    if set_sl:
-        sig["sl_hit"] = True
-    cancelled: List[int] = []
-    if sig.get("pending_tickets"):
-        cancelled = list(await _mt5_call(executor._expire_zone_pending_orders_only, sig) or [])
-    else:
-        sig["pending_tickets"] = []
-        layers = sig.get("layers")
-        if isinstance(layers, dict):
-            for l_val in layers.values():
-                if isinstance(l_val, dict) and str(l_val.get("status") or "").strip().upper() == "PENDING":
-                    l_val["status"] = "CANCELLED"
-    if not sig.get("market_tickets"):
-        sig["status"] = "CLOSED"
-        _ensure_signal_exit_telemetry(sig, exit_reason_code="INITIAL_SL" if set_sl else "TP_CEILING")
-    target_chat = chat_id if chat_id is not None else sig.get("chat_id")
-    state_mgr.update_signal(msg_id, sig, chat_id=target_chat)
-    logger.info(
-        f"[ZONE EXPIRE PENDING-ONLY] Msg ID {msg_id}: reason={reason} | cancelled_pending={cancelled} | "
-        f"surviving_market={list(sig.get('market_tickets') or [])} | status={sig.get('status')}"
-    )
-    return cancelled
-
-
-async def _maybe_rearm_zone_scalp_slots(
-    msg_id: Any,
-    sig: Dict[str, Any],
-    tick: Any,
-    chat_id: Optional[int | str] = None,
-) -> Dict[str, Any]:
-    """
-    Channel-scoped per-layer slot deduplication & consolidation scalp re-entry:
-    - If TP2 or SL has been reached on live tick, immediately cancel ONLY remaining pending orders.
-    - Never duplicates an occupied (OPEN or PENDING) layer price slot.
-    - Re-arms a CLOSED (in-profit/BE) layer slot with 1 LIMIT order at its exact slot price
-      only when price >= 50% toward TP1 from that slot, cooldown elapsed, re-entries < cap,
-      and Auto Lot Cap allows it.
-    """
-    out: Dict[str, Any] = {"expired": False, "rearmed": []}
-    if not isinstance(sig, dict) or not _is_zone_valid_until_tp2(sig):
-        return out
-
-    direction = str(sig.get("direction") or "BUY").strip().upper()
-    sign = 1.0 if direction == "BUY" else -1.0
-    tp_levels = _resolve_signal_tps_dict(sig)
-    tp2_px = tp_levels.get("TP2")
-    sl_check_px = sig.get("initial_sl") if _is_num(sig.get("initial_sl")) else sig.get("sl")
-    sl_dir = "SELL" if direction == "BUY" else "BUY"
-
-    has_closed_layer = any(
-        isinstance(lv, dict) and str(lv.get("status") or "").strip().upper() == "CLOSED"
-        for lv in (sig.get("layers") or {}).values()
-    )
-    zone_activated = bool(
-        sig.get("market_tickets")
-        or sig.get("has_entered_zone")
-        or sig.get("tp1_guard_armed") is True
-        or sig.get("tp1_reached")
-        or has_closed_layer
-        or str(sig.get("status") or "").strip().upper() == "ZONE_WATCHING"
-    )
-
-    if tick is not None and zone_activated:
-        if tp2_px is not None and _tick_hit_tp1(tick, direction, tp2_px):
-            await _expire_zone_pending_only(
-                msg_id, sig, reason="Live Price Reached TP2", chat_id=chat_id, set_tp2=True
-            )
-            out["expired"] = True
-            return out
-        if _is_num(sl_check_px) and not sig.get("market_tickets") and _tick_hit_tp1(tick, sl_dir, float(sl_check_px)):
-            await _expire_zone_pending_only(
-                msg_id, sig, reason="Live Price Reached SL", chat_id=chat_id, set_sl=True
-            )
-            out["expired"] = True
-            return out
-
-    if not _zone_still_valid(sig):
-        return out
-    if not bool(_main_cfg("ZONE_SCALP_ENABLED", ZONE_SCALP_ENABLED)):
-        return out
-
-    max_reentries = max(0, int(_main_cfg("ZONE_SCALP_MAX_REENTRIES", ZONE_SCALP_MAX_REENTRIES)))
-    reentries_used = int(sig.get("zone_scalp_reentries") or 0)
-    if max_reentries <= 0 or reentries_used >= max_reentries:
-        return out
-
-    raw_tp1 = tp_levels.get("TP1") or sig.get("raw_tp1")
-    if not _is_num(raw_tp1) or tick is None:
-        return out
-    raw_tp1_f = float(raw_tp1)
-    live_px_raw = getattr(tick, "bid", None) if direction == "BUY" else getattr(tick, "ask", None)
-    if not _is_num(live_px_raw):
-        return out
-    live_px = float(live_px_raw)
-
-    symbol = sig.get("symbol") or DEFAULT_SYMBOL
-    pip_size = float(await _mt5_call(executor.get_pip_size, symbol) or 0.10)
-    sym_info = await _mt5_call(executor.get_symbol_info, symbol)
-    digits = int(getattr(sym_info, "digits", 2) or 2) if sym_info else 2
-    fr_off = TP_FRONT_RUN_OFFSET * ((pip_size / 0.10) if pip_size > 0 else 1.0)
-    final_tp = sig.get("final_tp")
-    if not _is_num(final_tp):
-        final_tp = round(raw_tp1_f - fr_off, digits) if direction == "BUY" else round(raw_tp1_f + fr_off, digits)
-    else:
-        final_tp = round(float(final_tp), digits)
-
-    layers = sig.get("layers")
-    if not isinstance(layers, dict) or not layers:
-        return out
-
-    # Collect occupied slot prices from all currently OPEN/RUNNER/FILLED or PENDING layers
-    active_mkt_set = {_safe_ticket_int(t) for t in (sig.get("market_tickets") or []) if _safe_ticket_int(t) is not None}
-    occupied_prices: List[float] = []
-    for lv in layers.values():
-        if not isinstance(lv, dict):
-            continue
-        st = str(lv.get("status") or "").strip().upper()
-        lt = _safe_ticket_int(lv.get("ticket"))
-        if st in ("OPEN", "FILLED", "RUNNER", "PENDING") or (lt is not None and lt in active_mkt_set):
-            occ_px = lv.get("target_price") if _is_num(lv.get("target_price")) else lv.get("entry_price")
-            if _is_num(occ_px) and float(occ_px) > 0.0:
-                occupied_prices.append(float(occ_px))
-
-    cooldown_sec = max(0, int(_main_cfg("ZONE_SCALP_COOLDOWN_SECONDS", ZONE_SCALP_COOLDOWN_SECONDS)))
-    now_utc = datetime.now(timezone.utc)
-    slot_tol = 2.0 * pip_size
-    enforce_lot_cap = bool(getattr(config, "ENFORCE_HIGH_RISK_LOT_CAP", False))
-    sig_initial_sl = sig.get("initial_sl") if _is_num(sig.get("initial_sl")) else sig.get("sl")
-    changed = False
-
-    for lk in LAYER_NAMES:
-        if reentries_used >= max_reentries:
-            break
-        lv = layers.get(lk)
-        if not isinstance(lv, dict):
-            continue
-        if str(lv.get("status") or "").strip().upper() != "CLOSED":
-            continue
-
-        # Only re-arm profitable / BE closures — never re-arm an INITIAL_SL or losing slot
-        exit_code = str(lv.get("exit_reason_code") or "").strip().upper()
-        realized_pnl = lv.get("realized_pnl")
-        if exit_code == "INITIAL_SL" or (_is_num(realized_pnl) and float(realized_pnl) < 0.0):
-            continue
-
-        slot_px_raw = lv.get("target_price") if _is_num(lv.get("target_price")) else lv.get("entry_price")
-        if not _is_num(slot_px_raw) or float(slot_px_raw) <= 0.0:
-            continue
-        slot_px = round(float(slot_px_raw), digits)
-
-        # Strict slot deduplication: never duplicate an OPEN or PENDING price slot
-        if any(abs(slot_px - occ) <= slot_tol + 1e-9 for occ in occupied_prices):
-            continue
-
-        # Require >= 50% progress from slot price toward TP1 before re-arming
-        dist_to_tp1 = sign * (raw_tp1_f - slot_px)
-        if dist_to_tp1 <= 0.0:
-            continue
-        progress = (sign * (live_px - slot_px)) / dist_to_tp1
-        if progress + 1e-9 < 0.50:
-            continue
-
-        # Cooldown check since this layer closed
-        closed_ts = lv.get("closed_at")
-        if cooldown_sec > 0:
-            if not closed_ts:
-                continue
-            try:
-                closed_dt = datetime.fromisoformat(str(closed_ts))
-                if closed_dt.tzinfo is None:
-                    closed_dt = closed_dt.replace(tzinfo=timezone.utc)
-                if (now_utc - closed_dt).total_seconds() < cooldown_sec:
-                    continue
-            except Exception:
-                continue
-
-        # Broker rejection backoff (e.g. 10016 Invalid Stops / 10015 on market open gap)
-        retry_after = float(lv.get("rearm_retry_after") or 0.0)
-        if retry_after > 0.0 and now_utc.timestamp() < retry_after:
-            continue
-
-        # Must carry a valid initial SL on the safe side of slot_px
-        raw_slot_sl = lv.get("initial_sl") if _is_num(lv.get("initial_sl")) else sig_initial_sl
-        slot_sl: Optional[float] = None
-        if _is_num(raw_slot_sl) and float(raw_slot_sl) > 0.0:
-            cand_sl = round(float(raw_slot_sl), digits)
-            if (direction == "BUY" and cand_sl < slot_px) or (direction == "SELL" and cand_sl > slot_px):
-                slot_sl = cand_sl
-        if slot_sl is None:
-            continue
-
-        slot_lot = round(float(lv.get("lot") or BASE_LAYER_LOTS[0] or 0.01), 2)
-        if enforce_lot_cap and not (executor.dry_run and executor._dry_run_capital is None):
-            exp_status = await _mt5_call(executor.get_risk_exposure_status)
-            avail_lots = float((exp_status or {}).get("available_lots") or 0.0)
-            if avail_lots + 1e-9 < slot_lot:
-                logger.debug(
-                    f"[ZONE SCALP SKIP] Msg {msg_id} {lk}@{slot_px}: Lot Cap reached "
-                    f"(avail={avail_lots:.2f} < {slot_lot:.2f})"
-                )
-                continue
-
-        new_ticket = await _mt5_call(
-            executor.place_limit_order,
-            symbol,
-            direction,
-            slot_px,
-            slot_lot,
-            slot_sl,
-            final_tp,
-            f"TG {lk} Scalp",
-            None,
-            False,
-        )
-        if not new_ticket:
-            lv["rearm_retry_after"] = round(now_utc.timestamp() + 30.0, 3)
-            changed = True
-            logger.warning(
-                f"[ZONE SCALP BACKOFF] Msg {msg_id} {lk}@{slot_px}: place_limit_order rejected; "
-                f"backing off 30s (no retry spam)."
-            )
-            continue
-
-        lv.pop("rearm_retry_after", None)
-
-        new_t_int = int(new_ticket)
-        lv["ticket"] = new_t_int
-        lv["status"] = "PENDING"
-        lv["order_type"] = "LIMIT"
-        lv["target_price"] = slot_px
-        lv["sl"] = slot_sl
-        lv["tp"] = final_tp
-        lv["tp_stage"] = "TP1"
-        lv["be_locked"] = False
-        lv["reentry_count"] = int(lv.get("reentry_count") or 0) + 1
-        for stale_k in (
-            "dynamic_atr_trail_sl",
-            "dynamic_atr_trail_peak",
-            "dynamic_atr_trail_zone",
-            "exit_reason_code",
-            "exit_price",
-            "realized_pnl",
-            "exit_deal_tickets",
-            "closed_at",
-            "mfe_dollars",
-            "mfe_peak_price",
-        ):
-            lv.pop(stale_k, None)
-
-        pd_list = list(sig.get("pending_tickets") or [])
-        if new_t_int not in pd_list:
-            pd_list.append(new_t_int)
-        sig["pending_tickets"] = pd_list
-        ap_list = list(sig.get("all_placed_tickets") or [])
-        if new_t_int not in ap_list:
-            ap_list.append(new_t_int)
-        sig["all_placed_tickets"] = ap_list
-
-        reentries_used += 1
-        sig["zone_scalp_reentries"] = reentries_used
-        occupied_prices.append(slot_px)
-        if sig.get("status") == "ZONE_WATCHING":
-            sig["status"] = "ACTIVE"
-        changed = True
-        out["rearmed"].append((lk, new_t_int, slot_px))
-        logger.info(
-            f"[ZONE SCALP RE-ARM] Msg {msg_id} {lk} #{new_t_int}: placed {direction} LIMIT @ {slot_px} "
-            f"(SL={slot_sl}, TP={final_tp}, progress={progress:.0%}, reentry={reentries_used}/{max_reentries})"
-        )
-
-    if changed:
-        target_chat = chat_id if chat_id is not None else sig.get("chat_id")
-        state_mgr.update_signal(msg_id, sig, chat_id=target_chat)
-    return out
 
 
 def _merge_dynamic_risk_into_signal_fields(
@@ -4214,69 +3888,16 @@ async def _reconcile_live_mt5_signals(
                     for ld in layers.values()
                 )
             )
-            zone_keep_alive = _zone_still_valid(sig)
-            if zone_keep_alive and new_pd_tickets:
-                z_has_closed = any(
-                    isinstance(ld, dict) and str(ld.get("status") or "").strip().upper() == "CLOSED"
-                    for ld in layers.values()
-                )
-                z_activated = bool(
-                    new_mk_tickets
-                    or sig.get("has_entered_zone")
-                    or sig.get("tp1_guard_armed") is True
-                    or sig.get("tp1_reached")
-                    or z_has_closed
-                    or str(sig.get("status") or "").strip().upper() == "ZONE_WATCHING"
-                )
-                if z_activated:
-                    z_tick = await _mt5_call(executor.get_tick, sig.get("symbol", DEFAULT_SYMBOL))
-                    if z_tick is not None:
-                        z_dir = str(sig.get("direction") or "BUY").strip().upper()
-                        z_tps = _resolve_signal_tps_dict(sig)
-                        z_tp2 = z_tps.get("TP2")
-                        z_sl = sig.get("initial_sl") if _is_num(sig.get("initial_sl")) else sig.get("sl")
-                        z_sl_dir = "SELL" if z_dir == "BUY" else "BUY"
-                        if z_tp2 is not None and _tick_hit_tp1(z_tick, z_dir, float(z_tp2)):
-                            sig["tp2_reached"] = True
-                            sig["zone_expired"] = True
-                            zone_keep_alive = False
-                            updated = True
-                            logger.info(
-                                f"[ZONE RECONCILE EXPIRE] Msg {msg_id}: live price already past TP2={z_tp2}; "
-                                f"sweeping pending limits cleanly (keeping open market positions)."
-                            )
-                        elif _is_num(z_sl) and not new_mk_tickets and _tick_hit_tp1(z_tick, z_sl_dir, float(z_sl)):
-                            sig["sl_hit"] = True
-                            sig["zone_expired"] = True
-                            zone_keep_alive = False
-                            updated = True
-                            logger.info(
-                                f"[ZONE RECONCILE EXPIRE] Msg {msg_id}: live price already past SL={z_sl}; "
-                                f"sweeping pending limits cleanly."
-                            )
-
-            zone_expired_sweep = bool(
-                _is_zone_valid_until_tp2(sig)
-                and (sig.get("tp2_reached") or sig.get("sl_hit") or sig.get("zone_expired"))
-            )
-            tp1_sweep = bool(sig.get("tp1_reached") and CANCEL_PENDING_ON_TP1 and not zone_keep_alive)
-            be_sweep = bool(
-                sig.get("be_armed")
-                and bool(_main_cfg("CANCEL_PENDING_ON_BE", CANCEL_PENDING_ON_BE))
-                and had_fills
-                and not zone_keep_alive
-            )
+            tp1_sweep = bool(sig.get("tp1_reached") and CANCEL_PENDING_ON_TP1)
+            be_sweep = bool(sig.get("be_armed") and bool(_main_cfg("CANCEL_PENDING_ON_BE", CANCEL_PENDING_ON_BE)) and had_fills)
             profit_lock_sweep = bool(
                 be_locked_any
                 and bool(_main_cfg("CANCEL_PENDING_ON_PROFIT_LOCK", CANCEL_PENDING_ON_PROFIT_LOCK))
                 and had_fills
-                and not zone_keep_alive
             )
-            all_filled_closed_sweep = bool(
-                broker_closed and not new_mk_tickets and bool(new_pd_tickets) and not zone_keep_alive
-            )
+            all_filled_closed_sweep = bool(broker_closed and not new_mk_tickets and bool(new_pd_tickets))
             should_sweep_pendings = bool(
-                zone_expired_sweep or tp1_sweep or be_sweep or profit_lock_sweep or all_filled_closed_sweep
+                tp1_sweep or be_sweep or profit_lock_sweep or all_filled_closed_sweep
             )
 
             if not should_sweep_pendings:
@@ -4361,23 +3982,13 @@ async def _reconcile_live_mt5_signals(
             )
 
             if not new_mk_tickets and not new_pd_tickets:
-                max_zone_re = max(0, int(_main_cfg("ZONE_SCALP_MAX_REENTRIES", ZONE_SCALP_MAX_REENTRIES)))
-                zone_re_used = int(sig.get("zone_scalp_reentries") or 0)
-                if (
-                    _zone_still_valid(sig)
-                    and bool(_main_cfg("ZONE_SCALP_ENABLED", ZONE_SCALP_ENABLED))
-                    and zone_re_used < max_zone_re
-                ):
-                    new_status = "ZONE_WATCHING"
-                else:
-                    new_status = "CLOSED"
+                new_status = "CLOSED"
             elif runner_closed_now:
                 new_status = "BE_APPLIED" if sig.get("tp1_reached") else sig.get("status")
             else:
                 new_status = sig.get("status")
 
             # Per-ticket deal-price exit classification + per-layer exit telemetry persistence
-            now_closed_iso = datetime.now(timezone.utc).isoformat()
             for bt in broker_closed:
                 bt_info = close_infos.get(bt, {})
                 bt_layer = None
@@ -4393,8 +4004,6 @@ async def _reconcile_live_mt5_signals(
                     all_closing=(new_status == "CLOSED"),
                 )
                 if bt_layer is not None:
-                    if not bt_layer.get("closed_at"):
-                        bt_layer["closed_at"] = now_closed_iso
                     if bt_code and not bt_layer.get("exit_reason_code"):
                         bt_layer["exit_reason_code"] = bt_code
                     if _is_num(bt_info.get("exit_price")):
@@ -4403,14 +4012,6 @@ async def _reconcile_live_mt5_signals(
                         bt_layer["realized_pnl"] = round(float(bt_info["profit"]), 2)
                     if bt_info.get("exit_deal_tickets"):
                         bt_layer["exit_deal_tickets"] = list(bt_info["exit_deal_tickets"])
-                if bt_code == "INITIAL_SL" and _is_zone_valid_until_tp2(sig):
-                    sig["sl_hit"] = True
-                    sig["zone_expired"] = True
-                    if new_pd_tickets:
-                        await _mt5_call(executor._expire_zone_pending_orders_only, sig)
-                        new_pd_tickets = []
-                    if not new_mk_tickets:
-                        new_status = "CLOSED"
 
             updates: Dict[str, Any] = {
                 "market_tickets": new_mk_tickets,
@@ -4422,8 +4023,6 @@ async def _reconcile_live_mt5_signals(
                 "pending_pnl_tickets": sig.get("pending_pnl_tickets", {}),
                 "banked_profit": sig.get("banked_profit", 0.0),
                 "roles_locked": bool(sig.get("roles_locked")),
-                "zone_expired": bool(sig.get("zone_expired")),
-                "sl_hit": bool(sig.get("sl_hit")),
             }
             if sig.get("first_fill_at"):
                 updates["first_fill_at"] = sig["first_fill_at"]
@@ -4781,11 +4380,6 @@ async def _process_runner_active_tick(msg_id: str, sig: Dict[str, Any]) -> None:
         _runner_save_throttle_ts[t_key] = now_mono
         state_mgr.update_signal(msg_id, sig, chat_id=sig_chat)
 
-    if _is_zone_valid_until_tp2(sig) and sig.get("status") != "CLOSED":
-        z_sym = sig.get("symbol", DEFAULT_SYMBOL)
-        z_tick = await _mt5_call(executor.get_tick, z_sym)
-        await _maybe_rearm_zone_scalp_slots(msg_id, sig, z_tick, sig_chat)
-
 
 async def _process_pre_tp1_or_backstop_tick(msg_id: str, sig: Dict[str, Any]) -> None:
     """Process pre-TP1 Pure Dynamic ATR Engine ticks, fallback TP1, pending invalidation, and post-runner backstop."""
@@ -4855,8 +4449,6 @@ async def _process_pre_tp1_or_backstop_tick(msg_id: str, sig: Dict[str, Any]) ->
                         f"**Total Trade PnL:** `{format_profit(sig.get('banked_profit', 0.0), curr)}`\n\n"
                         f"{fin['formatted']}"
                     )
-        if _is_zone_valid_until_tp2(sig) and sig.get("status") != "CLOSED":
-            await _maybe_rearm_zone_scalp_slots(msg_id, sig, tick, sig_chat)
         return
 
     raw_tp1 = sig.get("raw_tp1")
@@ -5001,19 +4593,11 @@ async def _process_pre_tp1_or_backstop_tick(msg_id: str, sig: Dict[str, Any]) ->
             if (sig.get("has_entered_zone") or sig.get("tp1_guard_armed") is True) and _tick_hit_tp1(
                 tick, direction, raw_tp1
             ):
-                if _zone_still_valid(sig):
-                    if not sig.get("tp1_reached"):
-                        sig["tp1_reached"] = True
-                        state_mgr.update_signal(msg_id, {"tp1_reached": True}, chat_id=sig_chat)
-                else:
-                    await _invalidate_signal_tp1_unlocked(
-                        msg_id,
-                        reason="Market Price Reached TP1",
-                        chat_id=sig_chat,
-                    )
-                    return
-        if _is_zone_valid_until_tp2(sig) and sig.get("status") != "CLOSED":
-            await _maybe_rearm_zone_scalp_slots(msg_id, sig, tick, sig_chat)
+                await _invalidate_signal_tp1_unlocked(
+                    msg_id,
+                    reason="Market Price Reached TP1",
+                    chat_id=sig_chat,
+                )
         return
 
     bank_all_tp1 = bool(_main_cfg("BANK_ALL_AT_TP1", BANK_ALL_AT_TP1))
@@ -5048,8 +4632,6 @@ async def _process_pre_tp1_or_backstop_tick(msg_id: str, sig: Dict[str, Any]) ->
                 sig["runner_ticket"] = sig["market_tickets"][-1]
         if sig != sig_before:
             state_mgr.update_signal(msg_id, sig, chat_id=sig_chat)
-    if _is_zone_valid_until_tp2(sig) and sig.get("status") != "CLOSED":
-        await _maybe_rearm_zone_scalp_slots(msg_id, sig, tick, sig_chat)
 
 
 _manual_atr_states: Dict[int, Dict[str, Any]] = {}
@@ -5460,20 +5042,6 @@ async def _apply_adjust_or_trail_unlocked(
     )
 
     was_tp1_reached = bool(target_signal.get("tp1_reached"))
-    if milestone == "TP2" and _is_zone_valid_until_tp2(target_signal):
-        cancelled_tp2 = await _expire_zone_pending_only(
-            target_msg_id,
-            target_signal,
-            reason=f"TP2 Hit ({source_label})",
-            chat_id=target_chat_id,
-            set_tp2=True,
-        )
-        if not target_signal.get("market_tickets"):
-            return (
-                f"🎯 **Zone Expired at TP2 ({source_label}) [ID: {target_msg_id}]**\n"
-                f"• Symbol: `{symbol}` ({direction}) | Status: `CLOSED`\n"
-                f"• Pending Limits Cancelled: `{cancelled_tp2}`"
-            )
     prev_runners = [
         t
         for t in (
@@ -5546,22 +5114,13 @@ async def _handle_trade_management_action(
 ) -> None:
     """Apply a Gate 3 TRADE_MANAGEMENT action safely on target_signal."""
     action = parsed.management_action
-    allow_pending_tp2 = (
-        target_signal.get("status") == "PENDING"
-        and action in ("ACTION_TP2_HIT", "TP2_HIT")
-        and _is_zone_valid_until_tp2(target_signal)
-    )
-    if (
-        not allow_pending_tp2
-        and target_signal.get("status") in ("PENDING", "PENDING_DELAY")
-        and action not in (
-            "ACTION_FULL_CLOSE",
-            "FULL_CLOSE",
-            "ACTION_TP1_HIT_REPLY",
-            "TP1_HIT_REPLY",
-            "ACTION_ADJUST_TARGETS",
-            "ADJUST_TARGETS",
-        )
+    if target_signal.get("status") in ("PENDING", "PENDING_DELAY") and action not in (
+        "ACTION_FULL_CLOSE",
+        "FULL_CLOSE",
+        "ACTION_TP1_HIT_REPLY",
+        "TP1_HIT_REPLY",
+        "ACTION_ADJUST_TARGETS",
+        "ADJUST_TARGETS",
     ):
         logger.info(f"Ignoring {action}: target signal {target_msg_id} is still in delay window (no open orders).")
         return
@@ -6043,14 +5602,6 @@ async def _handle_trade_management_action(
             logger.info(f"Signal {target_msg_id} already processed TP1; ignoring provider TP1 reply.")
             return
         if is_unentered:
-            if _zone_still_valid(target_signal):
-                target_signal["tp1_reached"] = True
-                state_mgr.update_signal(target_msg_id, {"tp1_reached": True}, chat_id=target_chat_id)
-                logger.info(
-                    f"[ZONE VALID UNTIL TP2] Msg {target_msg_id}: TP1 hit while unentered; "
-                    f"keeping resting zone limits alive until TP2."
-                )
-                return
             await _invalidate_signal_tp1_unlocked(
                 target_msg_id,
                 reason="Reply" if is_reply_evt else "Alert",
@@ -6865,10 +6416,6 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
         _cancel_delayed_sell_now(msg_id, chat_id=chat_id)
         mk_tkts_now = list(existing_signal.get("market_tickets", []))
         if curr_status in ("PENDING", "PENDING_DELAY") or not mk_tkts_now:
-            if _zone_still_valid(existing_signal):
-                existing_signal["tp1_reached"] = True
-                state_mgr.update_signal(msg_id, {"tp1_reached": True, "raw_text": raw_text}, chat_id=chat_id)
-                return None
             await _invalidate_signal_tp1_unlocked(msg_id, reason="Edit", chat_id=chat_id)
             state_mgr.update_signal(msg_id, {"raw_text": raw_text}, chat_id=chat_id)
             return None
@@ -7323,32 +6870,6 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
             f"✏️ **Runner Target Updated via Edit [ID: {msg_id}]**\n"
             f"• Runner TP Ceiling: `{target_runner_tp}` | Floor / SL: `{res_adj.get('sl')}`\n"
             f"• Targets: {_format_tp_summary(existing_signal)}",
-            False,
-        )
-
-    if curr_status == "ZONE_WATCHING":
-        if merged_tp_levels:
-            existing_signal["tp_levels"] = dict(merged_tp_levels)
-            existing_signal["raw_tp1"] = raw_tp1
-            existing_signal["tp1_price"] = raw_tp1
-            existing_signal["raw_tp2"] = raw_tp2
-            existing_signal["raw_tp3"] = raw_tp3
-            existing_signal["raw_tp4"] = raw_tp4
-            existing_signal["raw_tp5"] = raw_tp5
-            if new_tp is not None:
-                existing_signal["final_tp"] = new_tp
-                existing_signal["hard_broker_tp"] = new_tp
-        if parsed.sl_valid and parsed.sl is not None:
-            existing_signal["sl"] = float(parsed.sl)
-            existing_signal["initial_sl"] = float(parsed.sl)
-            for l_val in (existing_signal.get("layers") or {}).values():
-                if isinstance(l_val, dict):
-                    l_val["initial_sl"] = float(parsed.sl)
-        existing_signal["raw_text"] = raw_text
-        state_mgr.update_signal(msg_id, existing_signal, chat_id=chat_id)
-        return (
-            f"✏️ **Zone Targets Updated Mid-Consolidation [ID: {msg_id}]**\n"
-            f"• SL: `{existing_signal.get('sl')}` | Targets: {_format_tp_summary(existing_signal)}",
             False,
         )
 
