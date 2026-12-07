@@ -51,7 +51,11 @@ def test_btcusd_pip_size_and_spread_spike():
     assert is_spike_wide is True
 
 
-def test_scale_dynamic_risk_policy_and_btcusd_trailing():
+def test_scale_dynamic_risk_policy_and_btcusd_trailing(monkeypatch):
+    monkeypatch.setattr(config, "DYNAMIC_ATR_BE_LOCK_ENABLED", True)
+    monkeypatch.setattr(config, "BE_AFTER_TP1", True)
+    monkeypatch.setattr(config, "DYNAMIC_ATR_TRAIL_MIN_ACTIVATION_DOLLARS", 0.0)
+    monkeypatch.setattr(config, "DYNAMIC_ATR_TRAIL_ACTIVATION_CEILING_DOLLARS", 4.0)
     base_pol = read_dynamic_risk_policy(config)
     btc_pol = scale_dynamic_risk_policy(base_pol, 100.0)
     assert btc_pol.trail_min_dollars == pytest.approx(base_pol.trail_min_dollars * 100.0)

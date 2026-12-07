@@ -614,6 +614,7 @@ _cfg_logger.info(
     DYNAMIC_ATR_TRAIL_MAX_DOLLARS,
 )
 
+DYNAMIC_ATR_BE_LOCK_ENABLED: bool = _env_bool("DYNAMIC_ATR_BE_LOCK_ENABLED", True)
 DYNAMIC_ATR_BE_ACTIVATION_MULT: float = _env_float(
     "DYNAMIC_ATR_BE_ACTIVATION_MULT", 0.50, min_val=0.0, max_val=20.0
 )
@@ -654,6 +655,11 @@ DYNAMIC_ATR_BE_LOCK_OFFSET_DOLLARS: float = _env_float(
 # T3-tight live value: 4.00.
 DYNAMIC_ATR_TRAIL_ACTIVATION_CEILING_DOLLARS: float = _env_float(
     "DYNAMIC_ATR_TRAIL_ACTIVATION_CEILING_DOLLARS", 0.0, min_val=0.0, max_val=500.0
+)
+# Minimum favourable excursion (in Gold dollars) required before ATR trailing (and
+# milestone floors) may arm. 0.0 = disabled (preserves shipped defaults).
+DYNAMIC_ATR_TRAIL_MIN_ACTIVATION_DOLLARS: float = _env_float(
+    "DYNAMIC_ATR_TRAIL_MIN_ACTIVATION_DOLLARS", 0.0, min_val=0.0, max_val=500.0
 )
 # Cap the BE activation threshold in dollars. When > 0 the BE lock arms at
 # min(be_activation_atr_mult * ATR, ceiling). This INTENTIONALLY OVERRIDES the

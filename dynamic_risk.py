@@ -65,6 +65,7 @@ class DynamicRiskPolicy:
     trail_homerun_min_dollars: float = 2.00
     trail_homerun_max_dollars: float = 4.00
     trail_step_dollars: float = 0.25
+    be_lock_enabled: bool = True
     be_activation_atr_mult: float = 0.50
     be_min_mfe_dollars: float = 0.60
     # The breakeven lock's own cost floor (round-trip spread + slippage). Added to
@@ -74,6 +75,7 @@ class DynamicRiskPolicy:
     be_lock_offset_dollars: float = 1.20
     # T3 aggressive profit protection (opt-in; defaults preserve shipped behavior).
     trail_activation_ceiling_dollars: float = 0.0
+    trail_min_activation_dollars: float = 0.0
     be_activation_ceiling_dollars: float = 0.0
     trail_distance_tiers: str = ""
     mfe_lock_enabled: bool = False
@@ -172,6 +174,7 @@ def read_dynamic_risk_policy(cfg_mod: Any) -> DynamicRiskPolicy:
         trail_homerun_min_dollars=home_lo,
         trail_homerun_max_dollars=home_hi,
         trail_step_dollars=max(0.05, _safe_float(getattr(cfg_mod, "DYNAMIC_ATR_TRAIL_STEP_DOLLARS", 0.25), 0.25)),
+        be_lock_enabled=bool(getattr(cfg_mod, "DYNAMIC_ATR_BE_LOCK_ENABLED", True)),
         be_activation_atr_mult=max(0.0, _safe_float(getattr(cfg_mod, "DYNAMIC_ATR_BE_ACTIVATION_MULT", 0.50), 0.50)),
         be_min_mfe_dollars=max(0.0, _safe_float(getattr(cfg_mod, "DYNAMIC_ATR_BE_MIN_MFE_DOLLARS", 0.60), 0.60)),
         be_min_distance_dollars=max(
@@ -182,6 +185,7 @@ def read_dynamic_risk_policy(cfg_mod: Any) -> DynamicRiskPolicy:
         ),
         be_lock_offset_dollars=max(0.0, _safe_float(getattr(cfg_mod, "DYNAMIC_ATR_BE_LOCK_OFFSET_DOLLARS", 1.20), 1.20)),
         trail_activation_ceiling_dollars=max(0.0, _safe_float(getattr(cfg_mod, "DYNAMIC_ATR_TRAIL_ACTIVATION_CEILING_DOLLARS", 0.0), 0.0)),
+        trail_min_activation_dollars=max(0.0, _safe_float(getattr(cfg_mod, "DYNAMIC_ATR_TRAIL_MIN_ACTIVATION_DOLLARS", 0.0), 0.0)),
         be_activation_ceiling_dollars=max(0.0, _safe_float(getattr(cfg_mod, "DYNAMIC_ATR_BE_ACTIVATION_CEILING_DOLLARS", 0.0), 0.0)),
         trail_distance_tiers=str(getattr(cfg_mod, "DYNAMIC_ATR_TRAIL_DISTANCE_TIERS", "") or "").strip(),
         mfe_lock_enabled=bool(getattr(cfg_mod, "DYNAMIC_ATR_MFE_LOCK_ENABLED", False)),
@@ -247,6 +251,7 @@ def scale_dynamic_risk_policy(policy: DynamicRiskPolicy, scale: float) -> Dynami
         be_min_distance_dollars=round(policy.be_min_distance_dollars * scale, 4),
         be_lock_offset_dollars=round(policy.be_lock_offset_dollars * scale, 4),
         trail_activation_ceiling_dollars=round(policy.trail_activation_ceiling_dollars * scale, 4),
+        trail_min_activation_dollars=round(policy.trail_min_activation_dollars * scale, 4),
         be_activation_ceiling_dollars=round(policy.be_activation_ceiling_dollars * scale, 4),
         trail_distance_tiers=_scale_distance_tiers(policy.trail_distance_tiers, scale),
         mfe_lock_cost_floor_dollars=round(policy.mfe_lock_cost_floor_dollars * scale, 4),
@@ -447,13 +452,14 @@ def _compute_milestone_floor(
     tp_levels: Optional[Dict[str, float]],
     lock_offset: float,
     digits: int,
+    allow_tp1_be: bool = True,
 ) -> Optional[float]:
     highest = _parse_highest_cleared_stage(cleared_milestones)
     if highest <= 0:
         return None
     be_floor = round(entry_price + sign * max(0.0, lock_offset), digits)
     if highest == 1:
-        return be_floor
+        return be_floor if allow_tp1_be else None
     if isinstance(tp_levels, dict):
         prev_tp = _safe_float(tp_levels.get(f"TP{highest - 1}"), 0.0)
         if prev_tp > 0.0:
@@ -742,6 +748,7 @@ def compute_dynamic_atr_trail_stop(
     auto_be_threshold: Optional[float] = None,
     clamp_buffer: Optional[float] = None,
     prev_zone: Optional[str] = None,
+    apply_tp1_be_milestone: bool = True,
 ) -> Dict[str, Any]:
     """Compute forward-only BE Lock, Dynamic ATR Trail SL, and Milestone Floor for an open position.
 
@@ -863,14 +870,18 @@ def compute_dynamic_atr_trail_stop(
             min(max(0.0, policy.be_activation_atr_mult) * atr_f, be_ceiling),
             be_floor,
         )
-    be_armed = mfe + 1e-9 >= be_threshold
-    if not be_armed:
+    if not bool(getattr(policy, "be_lock_enabled", True)):
+        be_armed = False
         be_sl = None
     else:
-        # The R gate only changes WHEN the BE lock arms, never WHERE it locks.
-        # The stop stays at the classic breakeven offset, so the R-gated path can
-        # never be less protective than the flat BE lock it replaced.
-        be_sl = round(entry_price + sign * max(0.0, policy.be_lock_offset_dollars), digits)
+        be_armed = mfe + 1e-9 >= be_threshold
+        if not be_armed:
+            be_sl = None
+        else:
+            # The R gate only changes WHEN the BE lock arms, never WHERE it locks.
+            # The stop stays at the classic breakeven offset, so the R-gated path can
+            # never be less protective than the flat BE lock it replaced.
+            be_sl = round(entry_price + sign * max(0.0, policy.be_lock_offset_dollars), digits)
     should_sweep_pending = be_armed
 
     eff_mult, trail_zone = select_progressive_trail_mult(
@@ -906,6 +917,9 @@ def compute_dynamic_atr_trail_stop(
     trail_ceiling = max(0.0, _safe_float(policy.trail_activation_ceiling_dollars, 0.0))
     if trail_ceiling > 0.0:
         trail_activation_threshold = min(trail_activation_threshold, trail_ceiling)
+    trail_min_act = max(0.0, _safe_float(getattr(policy, "trail_min_activation_dollars", 0.0), 0.0))
+    if trail_min_act > 0.0:
+        trail_activation_threshold = max(trail_activation_threshold, trail_min_act)
     trail_armed = mfe + 1e-9 >= trail_activation_threshold
     atr_sl = round(peak_px - sign * trail_dist, digits) if trail_armed else None
 
@@ -990,8 +1004,16 @@ def compute_dynamic_atr_trail_stop(
             interim_floor_sl = round(entry_price + sign * if_lvl, digits)
 
     milestone_floor = (
-        _compute_milestone_floor(sign, entry_price, cleared_milestones, tp_levels, policy.be_lock_offset_dollars, digits)
-        if apply_milestone_floor
+        _compute_milestone_floor(
+            sign,
+            entry_price,
+            cleared_milestones,
+            tp_levels,
+            policy.be_lock_offset_dollars,
+            digits,
+            allow_tp1_be=apply_tp1_be_milestone,
+        )
+        if (apply_milestone_floor and (trail_min_act <= 0.0 or mfe + 1e-9 >= trail_min_act))
         else None
     )
 
