@@ -16,7 +16,7 @@ multiple before it is protected.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import math
 from typing import Any, Dict, Optional, Sequence, Tuple
@@ -143,6 +143,16 @@ def read_lifecycle_policy(cfg_mod: Any) -> LifecyclePolicy:
         r_lock_enabled=_safe_bool(getattr(cfg_mod, "R_LOCK_ENABLED", False), False),
         r_lock_tiers=tiers,
         r_lock_min_r_dollars=max(0.0, _safe_float(getattr(cfg_mod, "R_LOCK_MIN_R_DOLLARS", 0.50), 0.50)),
+    )
+
+
+def scale_lifecycle_policy(policy: LifecyclePolicy, scale: float) -> LifecyclePolicy:
+    """Scale dollar-denominated R-lock minimum threshold by ``scale`` (pip_size / 0.10)."""
+    if scale <= 0.0 or abs(scale - 1.0) < 1e-9:
+        return policy
+    return replace(
+        policy,
+        r_lock_min_r_dollars=round(policy.r_lock_min_r_dollars * scale, 4),
     )
 
 

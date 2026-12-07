@@ -356,6 +356,7 @@ MAGIC_NUMBER: int = _env_int("MAGIC_NUMBER", 777001, min_val=1)
 
 # Default symbol used for all signals (PU Prime exact Gold symbol: XAUUSD.s)
 DEFAULT_SYMBOL: str = (os.getenv("DEFAULT_SYMBOL") or "XAUUSD.s").strip() or "XAUUSD.s"
+BTC_SYMBOL: str = (os.getenv("BTC_SYMBOL") or "BTCUSD").strip() or "BTCUSD"
 
 # Legacy single-price lot setting (retained for backward compatibility)
 SINGLE_PRICE_LOT: float = _env_float("SINGLE_PRICE_LOT", 0.01, min_val=0.01, max_val=100.0, positive_only=True)
@@ -363,8 +364,8 @@ SINGLE_PRICE_LOT: float = _env_float("SINGLE_PRICE_LOT", 0.01, min_val=0.01, max
 # Seconds between live checks of mt5.terminal_info().trade_allowed
 CHECK_ALGO_TRADING_INTERVAL: int = _env_int("CHECK_ALGO_TRADING_INTERVAL", 30, min_val=1, max_val=3600)
 
-# Ignored symbols: rejects any message explicitly naming a non-Gold pair
-_default_ignored = ["EURUSD", "GBPUSD", "USDJPY", "GBPJPY", "US30", "NAS100", "USTEC", "BTCUSD"]
+# Ignored symbols: rejects any message explicitly naming a non-supported pair
+_default_ignored = ["EURUSD", "GBPUSD", "USDJPY", "GBPJPY", "US30", "NAS100", "USTEC"]
 IGNORED_SYMBOLS: List[str] = [
     str(sym).strip() for sym in _parse_json_list("IGNORED_SYMBOLS", _default_ignored) if str(sym).strip()
 ]
@@ -393,6 +394,30 @@ try:
         ]
 except Exception:
     CHANNEL_IDS = [-1001234567890]
+
+# Channel-scoped Zone Valid Until TP2 + Per-Layer Consolidation Scalp Re-Entry
+_raw_zone_tp2_channels = (os.getenv("ZONE_VALID_UNTIL_TP2_CHAT_IDS") or "").strip()
+try:
+    if not _raw_zone_tp2_channels:
+        ZONE_VALID_UNTIL_TP2_CHAT_IDS: List[Any] = []
+    elif _raw_zone_tp2_channels.startswith("["):
+        ZONE_VALID_UNTIL_TP2_CHAT_IDS = [
+            int(ch) if str(ch).lstrip("-").isdigit() else str(ch).strip()
+            for ch in json.loads(_raw_zone_tp2_channels)
+            if str(ch).strip()
+        ]
+    else:
+        ZONE_VALID_UNTIL_TP2_CHAT_IDS = [
+            int(ch.strip()) if ch.strip().lstrip("-").isdigit() else ch.strip()
+            for ch in _raw_zone_tp2_channels.split(",")
+            if ch.strip()
+        ]
+except Exception:
+    ZONE_VALID_UNTIL_TP2_CHAT_IDS = []
+
+ZONE_SCALP_ENABLED: bool = _env_bool("ZONE_SCALP_ENABLED", False)
+ZONE_SCALP_MAX_REENTRIES: int = _env_int("ZONE_SCALP_MAX_REENTRIES", 2, min_val=0, max_val=10)
+ZONE_SCALP_COOLDOWN_SECONDS: int = _env_int("ZONE_SCALP_COOLDOWN_SECONDS", 180, min_val=0, max_val=3600)
 
 # Saved Messages ("me") telegram notifications & Dry-run mode
 NOTIFY_SAVED_MESSAGES: bool = _env_bool("NOTIFY_SAVED_MESSAGES", True)

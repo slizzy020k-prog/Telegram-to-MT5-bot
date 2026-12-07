@@ -128,7 +128,9 @@ from config import (
     LIMIT_ENTRY_FRONT_RUN_OFFSET,
     TRAIL_DISTANCE_PIPS,
     TRAIL_STEP_PIPS,
+    ZONE_VALID_UNTIL_TP2_CHAT_IDS,
 )
+from state_manager import _chat_ids_match
 from parser import ZoneInfo, compute_zone_4tiers, derive_tp_levels, merge_tp_levels_for_active_signal
 from dynamic_risk import (
     DynamicRiskPolicy,
@@ -136,6 +138,7 @@ from dynamic_risk import (
     compute_dynamic_atr_trail_stop,
     compute_dynamic_tp_step,
     read_dynamic_risk_policy,
+    scale_dynamic_risk_policy,
     scale_sl_tp_by_atr,
 )
 from risk_lifecycle import (
@@ -143,6 +146,7 @@ from risk_lifecycle import (
     compute_initial_r,
     compute_r_lock_floor,
     read_lifecycle_policy,
+    scale_lifecycle_policy,
     stamp_fill_times,
 )
 
@@ -198,6 +202,7 @@ _CFG_IMPORT_SNAPSHOT: Dict[str, Any] = {
         "TIERED_STAGE_BANKING_ENABLED",
         "CANCEL_PENDING_ON_BE",
         "CANCEL_PENDING_ON_PROFIT_LOCK",
+        "ZONE_VALID_UNTIL_TP2_CHAT_IDS",
         "SINGLE_PRICE_CONSOLIDATE_ORDERS",
         "PENDING_DUPLICATE_PRICE_TOLERANCE",
         "PENDING_DUPLICATE_ORDER_TOLERANCE",
@@ -979,6 +984,8 @@ class MT5Executor:
         upper = (symbol or _cfg("DEFAULT_SYMBOL", DEFAULT_SYMBOL)).upper()
         if "GOLD" in upper or "XAU" in upper:
             return 0.10
+        if "BTC" in upper:
+            return 10.0
 
         info = self.get_symbol_info(symbol)
         if not info:
@@ -1204,9 +1211,11 @@ class MT5Executor:
           cannot poison the rolling median history.
         - Corrupt zero-spread live ticks (< MIN_VALID_SPREAD_DOLLARS) do not pollute history.
         """
-        adapt_ceil = float(_cfg("ADAPTIVE_SPREAD_CEILING_DOLLARS", ADAPTIVE_SPREAD_CEILING_DOLLARS))
-        hard_max = float(_cfg("HARD_MAX_SPREAD_DOLLARS", HARD_MAX_SPREAD_DOLLARS))
-        min_valid = float(_cfg("MIN_VALID_SPREAD_DOLLARS", MIN_VALID_SPREAD_DOLLARS))
+        pip_sz = self.get_pip_size(symbol)
+        scale = (pip_sz / 0.10) if pip_sz > 0 else 1.0
+        adapt_ceil = float(_cfg("ADAPTIVE_SPREAD_CEILING_DOLLARS", ADAPTIVE_SPREAD_CEILING_DOLLARS)) * scale
+        hard_max = float(_cfg("HARD_MAX_SPREAD_DOLLARS", HARD_MAX_SPREAD_DOLLARS)) * scale
+        min_valid = float(_cfg("MIN_VALID_SPREAD_DOLLARS", MIN_VALID_SPREAD_DOLLARS)) * scale
         mult = float(_cfg("ADAPTIVE_SPREAD_MULTIPLIER", ADAPTIVE_SPREAD_MULTIPLIER))
         first_max = round(min(hard_max, adapt_ceil), 4)
         if tick is None:
@@ -1616,7 +1625,7 @@ class MT5Executor:
             return (id(result) % 900000) + 100000
         return None
 
-    def _get_dynamic_risk_policy(self) -> DynamicRiskPolicy:
+    def _get_dynamic_risk_policy(self, symbol: Optional[str] = None) -> DynamicRiskPolicy:
         """Resolve DynamicRiskPolicy respecting monkeypatches on either config or mt5_executor."""
         proxy = SimpleNamespace(
             DYNAMIC_ATR_SLTP_ENABLED=_cfg("DYNAMIC_ATR_SLTP_ENABLED", DYNAMIC_ATR_SLTP_ENABLED),
@@ -1675,16 +1684,26 @@ class MT5Executor:
             DYNAMIC_ATR_TP_LIFT_PROGRESS_PCT=_cfg("DYNAMIC_ATR_TP_LIFT_PROGRESS_PCT", DYNAMIC_ATR_TP_LIFT_PROGRESS_PCT),
             DYNAMIC_ATR_TP1_LIFT_MIN_PROGRESS_PCT=_cfg("DYNAMIC_ATR_TP1_LIFT_MIN_PROGRESS_PCT", DYNAMIC_ATR_TP1_LIFT_MIN_PROGRESS_PCT),
         )
-        return read_dynamic_risk_policy(proxy)
+        pol = read_dynamic_risk_policy(proxy)
+        if symbol:
+            pip_sz = self.get_pip_size(symbol)
+            scale = (pip_sz / 0.10) if pip_sz > 0 else 1.0
+            return scale_dynamic_risk_policy(pol, scale)
+        return pol
 
-    def _get_lifecycle_policy(self) -> LifecyclePolicy:
+    def _get_lifecycle_policy(self, symbol: Optional[str] = None) -> LifecyclePolicy:
         """Resolve the LifecyclePolicy respecting monkeypatches on either config or mt5_executor."""
         proxy = SimpleNamespace(
             R_LOCK_ENABLED=_cfg("R_LOCK_ENABLED", R_LOCK_ENABLED),
             R_LOCK_TIERS=_cfg("R_LOCK_TIERS", R_LOCK_TIERS),
             R_LOCK_MIN_R_DOLLARS=_cfg("R_LOCK_MIN_R_DOLLARS", R_LOCK_MIN_R_DOLLARS),
         )
-        return read_lifecycle_policy(proxy)
+        pol = read_lifecycle_policy(proxy)
+        if symbol:
+            pip_sz = self.get_pip_size(symbol)
+            scale = (pip_sz / 0.10) if pip_sz > 0 else 1.0
+            return scale_lifecycle_policy(pol, scale)
+        return pol
 
     def apply_dynamic_atr_sl_tp(
         self,
@@ -1700,7 +1719,7 @@ class MT5Executor:
         digits: int,
     ) -> Dict[str, Any]:
         """Compute ATR-scaled SL/TP levels, cache the snapshot, and log when applied."""
-        policy = self._get_dynamic_risk_policy()
+        policy = self._get_dynamic_risk_policy(symbol)
         atr = self.get_atr(symbol, policy.atr_timeframe, policy.atr_period)
         fr_off = float(_cfg("TP_FRONT_RUN_OFFSET", TP_FRONT_RUN_OFFSET)) * (pip_size / 0.10 if pip_size > 0 else 1.0)
         snap = scale_sl_tp_by_atr(
@@ -1744,7 +1763,7 @@ class MT5Executor:
     ) -> float:
         """Normalize explicit SL or compute ATR-scaled / FALLBACK_SL_PIPS stop loss away from ref_price."""
         if sl is None or sl == 0.0:
-            policy = self._get_dynamic_risk_policy()
+            policy = self._get_dynamic_risk_policy(resolved_sym)
             if policy.sltp_enabled:
                 atr = self.get_atr(resolved_sym, policy.atr_timeframe, policy.atr_period)
                 atr_dist = compute_atr_fallback_sl_distance(atr, policy)
@@ -2146,6 +2165,52 @@ class MT5Executor:
             exclude_tickets=exclude_tickets,
             allow_duplicate_price=allow_duplicate_price,
         )
+
+    def _is_zone_valid_until_tp2(
+        self,
+        signal_data: Optional[Dict[str, Any]],
+        *,
+        require_unexpired: bool = True,
+    ) -> bool:
+        """Return True when signal_data is a zone setup in ZONE_VALID_UNTIL_TP2_CHAT_IDS."""
+        if not isinstance(signal_data, dict):
+            return False
+        if not (signal_data.get("is_zone") or signal_data.get("is_zone_order")):
+            return False
+        chat_id = signal_data.get("chat_id")
+        if chat_id is None:
+            return False
+        configured = _cfg("ZONE_VALID_UNTIL_TP2_CHAT_IDS", ZONE_VALID_UNTIL_TP2_CHAT_IDS) or []
+        if not any(_chat_ids_match(chat_id, target) for target in configured):
+            return False
+        if require_unexpired and (
+            signal_data.get("tp2_reached")
+            or signal_data.get("sl_hit")
+            or signal_data.get("zone_expired")
+        ):
+            return False
+        return True
+
+    def _expire_zone_pending_orders_only(self, signal_data: Dict[str, Any]) -> List[int]:
+        """Cancel ONLY unfilled pending LIMIT orders on TP2/SL expiry; NEVER close market positions."""
+        if not isinstance(signal_data, dict):
+            return []
+        signal_data["zone_expired"] = True
+        cancelled: List[int] = []
+        if signal_data.get("pending_tickets"):
+            cancelled = list(self.cancel_signal_pending_orders(signal_data) or [])
+        cancel_set = set(cancelled)
+        signal_data["pending_tickets"] = []
+        layers = signal_data.get("layers")
+        if isinstance(layers, dict):
+            for l_val in layers.values():
+                if not isinstance(l_val, dict):
+                    continue
+                if str(l_val.get("status") or "").strip().upper() == "PENDING":
+                    l_val["status"] = "CANCELLED"
+                elif _int_num(l_val.get("ticket"), 0) in cancel_set:
+                    l_val["status"] = "CANCELLED"
+        return cancelled
 
     def place_stop_order(
         self,
@@ -4749,9 +4814,9 @@ class MT5Executor:
         if self.dry_run or not self._connected:
             cap = self._dry_run_capital if self._dry_run_capital is not None else 200.0
         else:
-            bal = fin.get("balance", 0.0)
-            cred = fin.get("credit", 0.0)
-            cap = bal if bal >= 30.0 else (bal + cred)
+            bal = float(fin.get("balance", 0.0) or 0.0)
+            cred = float(fin.get("credit", 0.0) or 0.0)
+            cap = bal if bal > 0.0 else cred
 
         thresholds = calculate_risk_guide_thresholds(cap)
         lots = self.get_total_active_lots()
@@ -5521,6 +5586,7 @@ class MT5Executor:
                 bool(_cfg("CANCEL_PENDING_ON_BE", CANCEL_PENDING_ON_BE))
                 and pd_tickets
                 and (mk_tickets or modified_tickets or be_done_set)
+                and not self._is_zone_valid_until_tp2(signal_data)
             ):
                 cancelled_pending = self.cancel_signal_pending_orders(signal_data)
                 cancel_set = set(cancelled_pending) | set(pd_tickets)
@@ -5647,6 +5713,7 @@ class MT5Executor:
             bool(_cfg("CANCEL_PENDING_ON_BE", CANCEL_PENDING_ON_BE))
             and pd_tickets
             and (mk_tickets or modified_tickets or be_done_set)
+            and not self._is_zone_valid_until_tp2(signal_data)
         ):
             cancelled_pending = self.cancel_signal_pending_orders(signal_data)
             signal_data["pending_tickets"] = []
@@ -6370,7 +6437,7 @@ class MT5Executor:
                 if isinstance(dt_meta, dict) and dt_meta:
                     tier_used = dict(dt_meta)
                 else:
-                    pol = self._get_dynamic_risk_policy()
+                    pol = self._get_dynamic_risk_policy(symbol)
                     atr_v = self.get_atr(symbol, pol.trail_timeframe, pol.atr_period)
                     t_dist = (
                         round(max(pol.trail_min_dollars, min(pol.trail_max_dollars, atr_v * pol.trail_atr_mult)), digits)
@@ -7002,7 +7069,7 @@ class MT5Executor:
         tiered_on = bool(_cfg("TIERED_STAGE_BANKING_ENABLED", TIERED_STAGE_BANKING_ENABLED))
 
         # 1. Pending order cancellation policy
-        if _cfg("CANCEL_PENDING_ON_TP1", CANCEL_PENDING_ON_TP1):
+        if _cfg("CANCEL_PENDING_ON_TP1", CANCEL_PENDING_ON_TP1) and not self._is_zone_valid_until_tp2(signal_data):
             self.cancel_signal_pending_orders(signal_data)
             signal_data["pending_tickets"] = []
             for l_val in layers.values():
@@ -7171,7 +7238,7 @@ class MT5Executor:
             if isinstance(cand_px, (int, float)) and not isinstance(cand_px, bool) and cand_px > 0:
                 live_price = float(cand_px)
 
-        policy = self._get_dynamic_risk_policy()
+        policy = self._get_dynamic_risk_policy(symbol)
         be_lock_offset = max(0.0, float(policy.be_lock_offset_dollars))
         stops_buffer = self._compute_stops_buffer(sym_info)
         tp2_val = round(float(tp_levels["TP2"]), digits) if (max_stage >= 2 and tp_levels.get("TP2") is not None) else None
@@ -7527,7 +7594,10 @@ class MT5Executor:
                 signal_data["runner_reversal_ticks"] = 0
                 signal_data["tp2_shortfall_armed"] = False
 
-            if (not remaining_mkt) or (bool(_cfg("CANCEL_PENDING_ON_TP1", CANCEL_PENDING_ON_TP1)) and signal_data.get("tp1_reached")):
+            if (
+                (not remaining_mkt)
+                or (bool(_cfg("CANCEL_PENDING_ON_TP1", CANCEL_PENDING_ON_TP1)) and signal_data.get("tp1_reached"))
+            ) and not self._is_zone_valid_until_tp2(signal_data):
                 self.cancel_signal_pending_orders(signal_data)
                 signal_data["pending_tickets"] = []
                 for l_val in layers.values():
@@ -8617,7 +8687,12 @@ class MT5Executor:
           Momentum-gated Dynamic Trailing TP (`TP1 -> TP2 -> ... -> max_stage`).
         - Strictly broker-executed SL/TP via `modify_position_sltp`; NEVER calls `close_market_position`.
         """
-        policy = self._get_dynamic_risk_policy()
+        symbol = (
+            signal_data.get("symbol") or _cfg("DEFAULT_SYMBOL", DEFAULT_SYMBOL)
+            if isinstance(signal_data, dict)
+            else _cfg("DEFAULT_SYMBOL", DEFAULT_SYMBOL)
+        )
+        policy = self._get_dynamic_risk_policy(symbol)
         # T3 aggressive protection is opt-in; only when a knob is enabled do we emit the
         # extra activation / tier / MFE-lock / SL-mod logs below. At defaults this is
         # False, so the executor logging and state are byte-for-byte unchanged.
@@ -8909,6 +8984,11 @@ class MT5Executor:
                 for m_idx in range(2, 6):
                     if f"TP{m_idx}" in seen_cleared:
                         signal_data[f"tp{m_idx}_reached"] = True
+                if (
+                    signal_data.get("tp2_reached")
+                    and self._is_zone_valid_until_tp2(signal_data, require_unexpired=False)
+                ):
+                    pending_swept.extend(self._expire_zone_pending_orders_only(signal_data))
 
                 if tp_step.get("should_lift") and tp_step.get("target_tp"):
                     target_tp = round(float(tp_step["target_tp"]), digits)
@@ -8952,7 +9032,7 @@ class MT5Executor:
             # stop is not protected after the same absolute move as a scalp.
             r_lock_floor = None
             initial_r = None
-            lifecycle_pol = self._get_lifecycle_policy()
+            lifecycle_pol = self._get_lifecycle_policy(symbol)
             initial_sl = _num(lv.get("initial_sl"), 0.0)
             if lifecycle_pol.r_lock_enabled and initial_sl > 0.0:
                 # The trade's own initial risk per ounce. It gates the BE lock,
@@ -9127,8 +9207,13 @@ class MT5Executor:
 
             updated_tickets.append((t_int, lk, cand_sl, trail_step["trail_dist"], trail_step["atr"]))
 
-        if sweep_pendings and bool(_cfg("CANCEL_PENDING_ON_PROFIT_LOCK", CANCEL_PENDING_ON_PROFIT_LOCK)) and signal_data.get("pending_tickets"):
-            pending_swept = list(self.cancel_signal_pending_orders(signal_data) or [])
+        if (
+            sweep_pendings
+            and bool(_cfg("CANCEL_PENDING_ON_PROFIT_LOCK", CANCEL_PENDING_ON_PROFIT_LOCK))
+            and signal_data.get("pending_tickets")
+            and not self._is_zone_valid_until_tp2(signal_data)
+        ):
+            pending_swept.extend(list(self.cancel_signal_pending_orders(signal_data) or []))
 
         for be_ev in be_lock_events:
             be_ev["pending_swept"] = list(pending_swept)

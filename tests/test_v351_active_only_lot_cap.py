@@ -449,3 +449,32 @@ async def test_v351_late_edit_zone_expansion_keeps_pending_limits_at_cap(tmp_pat
     assert len(sig1["pending_tickets"]) == 3
     assert set(sig1["layers"].keys()) == {"L1", "L2", "L3", "L4"}
     assert ex.get_total_active_lots() == {"open_lots": 0.02, "pending_lots": 0.07, "total_lots": 0.09}
+
+
+def test_lot_cap_uses_account_balance(monkeypatch):
+    """Auto lot cap uses account balance (ignoring equity/credit) and never closes open positions."""
+    ex = MT5Executor(dry_run=False)
+    ex._connected = True
+    monkeypatch.setattr(
+        ex,
+        "get_account_financials",
+        lambda: {
+            "balance": 92.48,
+            "credit": 10.00,
+            "equity": 103.06,
+            "profit": 0.58,
+            "margin": 0.0,
+            "free_margin": 103.06,
+            "currency": "GBP",
+        },
+    )
+    monkeypatch.setattr(
+        ex,
+        "get_total_active_lots",
+        lambda: {"open_lots": 0.02, "pending_lots": 0.0, "total_lots": 0.02},
+    )
+
+    st = ex.get_risk_exposure_status()
+    assert st["capital"] == pytest.approx(92.48)
+    assert st["high_risk_lots"] == pytest.approx(0.01)
+    assert st["available_lots"] == pytest.approx(0.00)

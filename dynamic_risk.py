@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -200,6 +200,58 @@ def read_dynamic_risk_policy(cfg_mod: Any) -> DynamicRiskPolicy:
         tp_lift_atr_mult=max(0.05, _safe_float(getattr(cfg_mod, "DYNAMIC_ATR_TP_LIFT_ATR_MULT", 0.50), 0.50)),
         tp_lift_progress_pct=_clamp(_safe_float(getattr(cfg_mod, "DYNAMIC_ATR_TP_LIFT_PROGRESS_PCT", 0.75), 0.75), 0.10, 0.99),
         tp1_lift_min_progress_pct=tp1_prog,
+    )
+
+
+def _scale_distance_tiers(raw: str, scale: float) -> str:
+    """Scale MFE-threshold:distance dollar pairs by ``scale`` for non-Gold symbols."""
+    txt = str(raw or "").strip()
+    if not txt or scale <= 0.0 or abs(scale - 1.0) < 1e-9:
+        return txt
+    out: List[str] = []
+    for part in txt.split(","):
+        part = part.strip()
+        if ":" not in part:
+            continue
+        k_s, v_s = part.split(":", 1)
+        try:
+            k_v = float(k_s.strip()) * scale
+            v_v = float(v_s.strip()) * scale
+            out.append(f"{round(k_v, 4)}:{round(v_v, 4)}")
+        except (TypeError, ValueError):
+            out.append(part)
+    return ",".join(out)
+
+
+def scale_dynamic_risk_policy(policy: DynamicRiskPolicy, scale: float) -> DynamicRiskPolicy:
+    """Scale all Gold-dollar-denominated thresholds in ``policy`` by ``scale`` (pip_size / 0.10)."""
+    if scale <= 0.0 or abs(scale - 1.0) < 1e-9:
+        return policy
+    return replace(
+        policy,
+        atr_baseline_dollars=round(policy.atr_baseline_dollars * scale, 4),
+        sl_min_dollars=round(policy.sl_min_dollars * scale, 4),
+        sl_max_dollars=round(policy.sl_max_dollars * scale, 4),
+        tp_min_dollars=round(policy.tp_min_dollars * scale, 4),
+        tp_max_dollars=round(policy.tp_max_dollars * scale, 4),
+        trail_extended_mfe_dollars=round(policy.trail_extended_mfe_dollars * scale, 4),
+        trail_homerun_mfe_dollars=round(policy.trail_homerun_mfe_dollars * scale, 4),
+        trail_min_dollars=round(policy.trail_min_dollars * scale, 4),
+        trail_max_dollars=round(policy.trail_max_dollars * scale, 4),
+        trail_extended_min_dollars=round(policy.trail_extended_min_dollars * scale, 4),
+        trail_extended_max_dollars=round(policy.trail_extended_max_dollars * scale, 4),
+        trail_homerun_min_dollars=round(policy.trail_homerun_min_dollars * scale, 4),
+        trail_homerun_max_dollars=round(policy.trail_homerun_max_dollars * scale, 4),
+        trail_step_dollars=round(policy.trail_step_dollars * scale, 4),
+        be_min_mfe_dollars=round(policy.be_min_mfe_dollars * scale, 4),
+        be_min_distance_dollars=round(policy.be_min_distance_dollars * scale, 4),
+        be_lock_offset_dollars=round(policy.be_lock_offset_dollars * scale, 4),
+        trail_activation_ceiling_dollars=round(policy.trail_activation_ceiling_dollars * scale, 4),
+        be_activation_ceiling_dollars=round(policy.be_activation_ceiling_dollars * scale, 4),
+        trail_distance_tiers=_scale_distance_tiers(policy.trail_distance_tiers, scale),
+        mfe_lock_cost_floor_dollars=round(policy.mfe_lock_cost_floor_dollars * scale, 4),
+        mfe_lock_atr_min_dollars=round(policy.mfe_lock_atr_min_dollars * scale, 4),
+        mfe_lock_atr_max_dollars=round(policy.mfe_lock_atr_max_dollars * scale, 4),
     )
 
 

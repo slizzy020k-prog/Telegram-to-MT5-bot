@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from config import (
     ALLOW_FORWARDS,
+    BTC_SYMBOL,
     DEFAULT_SYMBOL,
     DEFAULT_TP_STEP_PIPS,
     IGNORED_SYMBOLS,
@@ -253,7 +254,7 @@ _LIMIT_ORDER_PATTERN = re.compile(
 # Explicit immediate market execution intent ("Buy now", "Sell xauusd now", "Buy at market", "Market buy")
 _MARKET_NOW_PATTERN = re.compile(
     r"\b(?:"
-    r"(?:buy|sell|long|short)(?:\s+(?:xauusd(?:\.[a-z0-9]+)?|xau|gold|usd))?"
+    r"(?:buy|sell|long|short)(?:\s+(?:xauusd(?:\.[a-z0-9]+)?|xau|gold|btc(?:\s*/?\s*usd)?|btcusd|bitcoin|usd))?"
     r"(?:\s+(?:right|at|@))?\s+(?:now|market(?:\s+(?:price|order|execution))?|instant(?:ly)?|cmp|current\s+market(?:\s+price)?)"
     r"|(?:market|instant)\s+(?:buy|sell|long|short)"
     r")\b",
@@ -1696,6 +1697,39 @@ def _iter_tp_matches_in_order(text: str) -> List[re.Match]:
     return matches
 
 
+_TP_SECTION_HEADER_RE = re.compile(
+    r"^\s*(?:[\W_]*)(?:tp\s*levels?|tps?|take\s*profits?(?:\s*levels?)?|targets?(?:\s*levels?)?)\s*[:\-–—]*\s*$",
+    re.IGNORECASE,
+)
+_BARE_PRICE_LINE_RE = re.compile(
+    r"^\s*(?:[\-•*–—]+\s*)?(\d{3,6}(?:\.\d+)?)\s*$"
+)
+
+
+def _extract_tp_block_prices(text: str) -> List[float]:
+    """Extract bare price lines listed under a standalone 'TP LEVELS' / 'TPS' header."""
+    if not text:
+        return []
+    prices: List[float] = []
+    in_tp_block = False
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if _TP_SECTION_HEADER_RE.match(stripped):
+            in_tp_block = True
+            continue
+        if in_tp_block:
+            m = _BARE_PRICE_LINE_RE.match(stripped)
+            if m:
+                val = round(float(m.group(1)), 2)
+                if 500.0 <= val < 100000.0 and val not in prices:
+                    prices.append(val)
+            else:
+                in_tp_block = False
+    return prices
+
+
 def extract_labeled_tps(text: str) -> Tuple[Dict[str, float], List[float]]:
     """
     Extract explicitly labeled TPs ({'TP1': 3905.0, 'TP2': 3915.0, ...}) and
@@ -1719,6 +1753,12 @@ def extract_labeled_tps(text: str) -> Tuple[Dict[str, float], List[float]]:
             if price not in unlabeled:
                 unlabeled.append(price)
 
+    existing_prices = set(labeled.values()) | set(unlabeled)
+    for p in _extract_tp_block_prices(text):
+        if p not in existing_prices:
+            unlabeled.append(p)
+            existing_prices.add(p)
+
     return labeled, unlabeled
 
 
@@ -1741,6 +1781,12 @@ def extract_tps(text: str, direction: str = "BUY") -> List[float]:
         else:
             if price not in unlabeled:
                 unlabeled.append(price)
+
+    existing_prices = set(labeled.values()) | set(unlabeled)
+    for p in _extract_tp_block_prices(text):
+        if p not in existing_prices:
+            unlabeled.append(p)
+            existing_prices.add(p)
 
     if labeled and unlabeled:
         # Fill missing numeric keys with unlabeled TPs in occurrence order
@@ -1794,8 +1840,26 @@ def _strip_entry_text(text: str) -> str:
     return " \n ".join(clean_lines)
 
 
+_BTC_TICKER_RE = re.compile(r"\b(?:BTC\s*/?\s*USD|BTCUSD|BITCOIN)\b", re.IGNORECASE)
+
+
+def _resolve_signal_symbol(text: str) -> str:
+    """Resolve explicit BTCUSD mentions to BTC_SYMBOL, defaulting to DEFAULT_SYMBOL."""
+    if text and _BTC_TICKER_RE.search(text):
+        return BTC_SYMBOL
+    return DEFAULT_SYMBOL
+
+
+def _symbol_pip_size(symbol: Optional[str]) -> float:
+    """Return canonical pip size for a parsed symbol (10.0 for BTC, 0.10 for Gold)."""
+    upper = str(symbol or DEFAULT_SYMBOL).strip().upper()
+    if "BTC" in upper:
+        return 10.0
+    return 0.10
+
+
 _NON_GOLD_GEO_TICKER_RE = re.compile(
-    r"\b(?:ETHUSD|BTCUSD|SOLUSD|XRPUSD|LTCUSD|BNBUSD|ADAUSD|DOGEUSD|"
+    r"\b(?:ETHUSD|SOLUSD|XRPUSD|LTCUSD|BNBUSD|ADAUSD|DOGEUSD|"
     r"SPX500|SP500|US500|NAS100|USTEC|NDX|US30|DJ30|UK100|FTSE|GER40|DE40|DAX|"
     r"XAGUSD|XPTUSD|XPDUSD|WTI|BRENT|USOIL|UKOIL|"
     r"EURUSD|GBPUSD|USDJPY|USDCHF|USDCAD|AUDUSD|NZDUSD|EURJPY|GBPJPY|EURGBP)\b",
@@ -1803,7 +1867,7 @@ _NON_GOLD_GEO_TICKER_RE = re.compile(
 )
 
 _GEO_HEADER_ALLOWLIST = {
-    "xau", "xauusd", "gold", "limit", "limits", "stop", "stops",
+    "xau", "xauusd", "gold", "btc", "btcusd", "bitcoin", "limit", "limits", "stop", "stops",
     "entry", "entries", "zone", "area", "price", "to", "at", "around",
     "near", "now", "signal", "setup", "order", "orders", "high", "mid",
     "low", "risk", "scalp", "swing", "vip",
@@ -2061,8 +2125,10 @@ def gate_4_extract_signal(
         direction = inferred_direction
         logger.info(f"[PARSER GEOMETRIC] Inferred direction={direction} from unambiguous Gold entry/SL/TP geometry")
 
-    # 2. Symbol resolution - defaults straight to XAUUSD
-    symbol = DEFAULT_SYMBOL
+    # 2. Symbol resolution - BTCUSD when explicitly mentioned, otherwise XAUUSD
+    symbol = _resolve_signal_symbol(text)
+    pip_size = _symbol_pip_size(symbol)
+    symbol_scale = pip_size / 0.10
 
     # 3. Entry Zone, Price & Order Intent Detection
     zone_search_text = _strip_entry_text(text)
@@ -2175,8 +2241,8 @@ def gate_4_extract_signal(
     else:
         order_intent = "AUTO"
 
-    # 5. Take Profit (TP1..TP5) & Proximity Trigger (Gold: 1 pip = $0.10)
-    tp_levels = derive_tp_levels(explicit_tps, direction=direction)
+    # 5. Take Profit (TP1..TP5) & Proximity Trigger (Gold: 1 pip = $0.10, BTC: 1 pip = $10.00)
+    tp_levels = derive_tp_levels(explicit_tps, direction=direction, pip_size=pip_size)
     raw_tp1 = tp_levels.get("TP1")
     raw_tp2 = tp_levels.get("TP2")
     raw_tp3 = tp_levels.get("TP3")
@@ -2186,12 +2252,13 @@ def gate_4_extract_signal(
     proximity_close_price = None
 
     if raw_tp1 is not None:
-        pip_distance_20 = TP1_CLOSE_PROXIMITY_PIPS * 0.10  # 2.00 points on XAUUSD
+        pip_distance_20 = TP1_CLOSE_PROXIMITY_PIPS * pip_size
+        fr_offset = TP_FRONT_RUN_OFFSET * symbol_scale
         if direction == "BUY":
-            final_tp = round(raw_tp1 - TP_FRONT_RUN_OFFSET, 2)
+            final_tp = round(raw_tp1 - fr_offset, 2)
             proximity_close_price = round(raw_tp1 - pip_distance_20, 2)
         else:
-            final_tp = round(raw_tp1 + TP_FRONT_RUN_OFFSET, 2)
+            final_tp = round(raw_tp1 + fr_offset, 2)
             proximity_close_price = round(raw_tp1 + pip_distance_20, 2)
 
     action_payload: Dict[str, Any] = {
@@ -2285,7 +2352,9 @@ def gate_5_validate_price_sanity(
         tp_ref = live_price
 
     # Validate & sanitize ALL TP fields before checking SL (runs even when raw_sl is None)
-    max_tp_dist = float(MAX_TP_DISTANCE_DOLLARS)
+    pip_size = _symbol_pip_size(action.get("symbol"))
+    symbol_scale = pip_size / 0.10
+    max_tp_dist = float(MAX_TP_DISTANCE_DOLLARS) * symbol_scale
     # Stage-preserving labelled TPs (provider's original TPn keys) are the source of truth
     # here; "labeled_tps" only holds the re-numbered TP1..TPn view of the same prices.
     raw_labeled_tps = dict(action.get("labeled_tps_stages") or action.get("labeled_tps") or {})
@@ -2386,18 +2455,21 @@ def gate_5_validate_price_sanity(
         action["invalid_explicit_tps"] = list(raw_explicit_tps or raw_unlabeled_tps or raw_labeled_tps.values())
         action["unlabeled_tps"] = valid_unlabeled
         action["explicit_tps"] = valid_explicit
-        rebuilt_tp_levels = derive_tp_levels(valid_explicit, direction=direction) if valid_explicit else {}
+        rebuilt_tp_levels = (
+            derive_tp_levels(valid_explicit, direction=direction, pip_size=pip_size) if valid_explicit else {}
+        )
         action["tp_levels"] = rebuilt_tp_levels
         for i in range(1, 6):
             action[f"raw_tp{i}"] = rebuilt_tp_levels.get(f"TP{i}")
         rebuilt_tp1 = action.get("raw_tp1")
         if rebuilt_tp1 is not None:
-            pip_distance_20 = TP1_CLOSE_PROXIMITY_PIPS * 0.10
+            pip_distance_20 = TP1_CLOSE_PROXIMITY_PIPS * pip_size
+            fr_offset = TP_FRONT_RUN_OFFSET * symbol_scale
             if direction == "BUY":
-                action["final_tp"] = round(rebuilt_tp1 - TP_FRONT_RUN_OFFSET, 2)
+                action["final_tp"] = round(rebuilt_tp1 - fr_offset, 2)
                 action["proximity_close_price"] = round(rebuilt_tp1 - pip_distance_20, 2)
             else:
-                action["final_tp"] = round(rebuilt_tp1 + TP_FRONT_RUN_OFFSET, 2)
+                action["final_tp"] = round(rebuilt_tp1 + fr_offset, 2)
                 action["proximity_close_price"] = round(rebuilt_tp1 + pip_distance_20, 2)
         else:
             action["final_tp"] = None
@@ -2440,11 +2512,13 @@ def gate_5_validate_price_sanity(
             action["sl_valid"] = False
             return action
 
+    pip_size = _symbol_pip_size(action.get("symbol"))
+
     if sl_ref is None:
         # No entry price available (e.g. "Buy now" without zone).
-        # Reject obvious missing-digit typos on Gold (< 1000.0)
+        # Reject obvious missing-digit typos on Gold/BTC (< 1000.0)
         if raw_sl is not None and raw_sl < 1000.0:
-            logger.warning(f"Gate 5 Sanity Check: Rejected anomalous SL {raw_sl} (< 1000.0 on Gold). Possible typo!")
+            logger.warning(f"Gate 5 Sanity Check: Rejected anomalous SL {raw_sl} (< 1000.0). Possible typo!")
             action["sl"] = None
             action["sl_valid"] = False
             return action
@@ -2452,7 +2526,7 @@ def gate_5_validate_price_sanity(
         # If SL and TP1 are both present, validate distance and direction
         if raw_sl is not None and raw_tp1 is not None:
             diff_tp_sl = abs(raw_tp1 - raw_sl)
-            if diff_tp_sl > (max_sl_pips * 0.10 * 1.5):
+            if diff_tp_sl > (max_sl_pips * pip_size * 1.5):
                 logger.warning(
                     f"Gate 5 Sanity Check: Distance between TP1 ({raw_tp1}) and SL ({raw_sl}) "
                     f"is {diff_tp_sl:.2f} points, exceeding safe limits. Possible typo!"
@@ -2472,8 +2546,7 @@ def gate_5_validate_price_sanity(
             action["sl_valid"] = raw_sl is not None  # Accept if present, no ref to validate against
         return action
 
-    # Gold pip size is 0.10. 350 pips = 35.00 points
-    pip_size = 0.10
+    # Gold pip size is 0.10 (350 pips = 35.00 pts); BTC pip size is 10.0 (350 pips = 3500.00 pts)
     max_distance = max_sl_pips * pip_size
 
     diff = abs(sl_ref - raw_sl)
