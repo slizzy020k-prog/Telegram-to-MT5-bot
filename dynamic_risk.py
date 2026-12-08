@@ -86,6 +86,7 @@ class DynamicRiskPolicy:
     relative_scale_mult: float = 1.02
     auto_be_enabled: bool = False
     auto_be_pips: float = 30.0
+    auto_be_offset_pips: float = 0.0
     auto_be_pip_size_dollars: float = 0.0
     trail_distance_scale_mult: float = 1.0
     interim_floor_enabled: bool = False
@@ -196,6 +197,7 @@ def read_dynamic_risk_policy(cfg_mod: Any) -> DynamicRiskPolicy:
         relative_scale_mult=max(0.0, _safe_float(getattr(cfg_mod, "DYNAMIC_ATR_RELATIVE_SCALE_MULT", 1.02), 1.02)),
         auto_be_enabled=bool(getattr(cfg_mod, "DYNAMIC_ATR_AUTO_BE_ENABLED", False)),
         auto_be_pips=max(0.0, _safe_float(getattr(cfg_mod, "DYNAMIC_ATR_AUTO_BE_PIPS", 30.0), 30.0)),
+        auto_be_offset_pips=max(0.0, _safe_float(getattr(cfg_mod, "DYNAMIC_ATR_AUTO_BE_OFFSET_PIPS", 0.0), 0.0)),
         auto_be_pip_size_dollars=max(0.0, _safe_float(getattr(cfg_mod, "DYNAMIC_ATR_AUTO_BE_PIP_SIZE_DOLLARS", 0.0), 0.0)),
         trail_distance_scale_mult=_clamp(_safe_float(getattr(cfg_mod, "DYNAMIC_ATR_TRAIL_DISTANCE_SCALE_MULT", 1.0), 1.0), 0.50, 2.00),
         interim_floor_enabled=bool(getattr(cfg_mod, "DYNAMIC_ATR_INTERIM_FLOOR_ENABLED", False)),
@@ -746,6 +748,7 @@ def compute_dynamic_atr_trail_stop(
     mfe_lock_prev_pct: Optional[float] = None,
     mfe_lock_prev_profit: Optional[float] = None,
     auto_be_threshold: Optional[float] = None,
+    auto_be_offset: float = 0.0,
     clamp_buffer: Optional[float] = None,
     prev_zone: Optional[str] = None,
     apply_tp1_be_milestone: bool = True,
@@ -980,12 +983,13 @@ def compute_dynamic_atr_trail_stop(
         if mfe_pos > 0.0 and pct > 0.0 and protected > 0.0 and protected + 1e-9 >= cost_floor:
             mfe_lock_sl = round(entry_price + sign * round(protected, digits), digits)
 
-    # T3 opt-in: automatic provider 30-pip break-even (SL -> entry), independent of the
+    # T3 opt-in: automatic provider break-even (SL -> entry + offset), independent of the
     # ATR ladder. The executor passes auto_be_threshold = pips * verified pip size.
     auto_be_sl: Optional[float] = None
     auto_be_thr = _safe_float(auto_be_threshold, 0.0)
+    auto_be_off = max(0.0, _safe_float(auto_be_offset, 0.0))
     if auto_be_thr > 0.0 and mfe + 1e-9 >= auto_be_thr:
-        auto_be_sl = round(entry_price, digits)
+        auto_be_sl = round(entry_price + sign * auto_be_off, digits)
 
     # T3 opt-in: ATR-scaled interim fallback floor (research ifk50, k-mode). floor =
     # entry + sign*k*ATR, armed once MFE >= k*ATR (peak reached the floor level). Uses the

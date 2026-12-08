@@ -1062,7 +1062,7 @@ async def test_saved_messages_dynamic_risk_and_atr_trail_commands(tmp_path, monk
 
 
 def test_pure_atr_only_no_early_be_and_62_pip_scaling():
-    """Replay #165012404: 0-40 pip stage stays untouched (even with TP1); BE + ATR both arm at +40 pips."""
+    """ATR stays armed in profit (>= $0.01); Auto-BE locks +20 pips at +50 pips profit."""
     pol = dynamic_risk.DynamicRiskPolicy(
         trail_enabled=True,
         trail_atr_mult=1.05,
@@ -1071,27 +1071,28 @@ def test_pure_atr_only_no_early_be_and_62_pip_scaling():
         trail_homerun_mfe_dollars=18.00,
         trail_homerun_atr_mult=0.82,
         trail_activation_atr_mult=0.70,
-        trail_activation_ceiling_dollars=4.00,
-        trail_min_activation_dollars=4.00,
+        trail_activation_ceiling_dollars=0.01,
+        trail_min_activation_dollars=0.0,
         trail_min_dollars=2.50,
         trail_max_dollars=5.50,
         trail_extended_min_dollars=2.20,
         trail_extended_max_dollars=5.50,
         trail_homerun_min_dollars=2.00,
         trail_homerun_max_dollars=4.50,
-        trail_distance_tiers="16:4.00,24:3.55,32:3.10,40:2.88",
-        trail_distance_scale_mult=1.127,
+        trail_distance_tiers="6:4.125,8:3.67,10:3.21,13:2.933,16:2.75,22:2.567,30:2.429,40:2.292",
+        trail_distance_scale_mult=1.091,
         be_lock_enabled=False,
         auto_be_enabled=True,
-        auto_be_pips=40.0,
+        auto_be_pips=50.0,
+        auto_be_offset_pips=20.0,
     )
 
-    # 1. Replay #165012404 at +37.3 pips peak (even with TP1 cleared!): NOTHING moves SL
-    r_early = dynamic_risk.compute_dynamic_atr_trail_stop(
+    # 1. At 0.00 profit (breakeven/flat): ATR not yet armed
+    r_flat = dynamic_risk.compute_dynamic_atr_trail_stop(
         direction="BUY",
         entry_price=3766.51,
-        live_price=3766.51 + 3.73,
-        prev_peak=3766.51 + 3.73,
+        live_price=3766.51,
+        prev_peak=3766.51,
         current_sl=3740.0,
         atr=6.24,
         policy=pol,
@@ -1100,76 +1101,112 @@ def test_pure_atr_only_no_early_be_and_62_pip_scaling():
         tp_levels={"TP1": 3769.0, "TP2": 3775.0},
         apply_milestone_floor=True,
         apply_tp1_be_milestone=False,
-        auto_be_threshold=4.00,
+        auto_be_threshold=5.00,
+        auto_be_offset=2.00,
     )
-    assert r_early["be_sl"] is None
-    assert r_early["auto_be_sl"] is None
-    assert r_early["milestone_floor"] is None
-    assert r_early["atr_sl"] is None
-    assert r_early["trail_armed"] is False
-    assert r_early["candidate_sl"] is None
+    assert r_flat["be_sl"] is None
+    assert r_flat["auto_be_sl"] is None
+    assert r_flat["milestone_floor"] is None
+    assert r_flat["atr_sl"] is None
+    assert r_flat["trail_armed"] is False
+    assert r_flat["candidate_sl"] is None
 
-    # 2. At +40.0 pips on high ATR (atr=6.24): BOTH Auto-BE (3766.51) and ATR_TRAIL arm; BE holds entry
-    r_40_high = dynamic_risk.compute_dynamic_atr_trail_stop(
+    # 2. At +10.0 pips (+$1.00 in profit): ATR_TRAIL already armed (60.0p behind peak); Auto-BE still off (<50p)
+    r_in_profit = dynamic_risk.compute_dynamic_atr_trail_stop(
         direction="BUY",
         entry_price=3766.51,
-        live_price=3766.51 + 4.00,
-        prev_peak=3766.51 + 4.00,
+        live_price=3766.51 + 1.00,
+        prev_peak=3766.51 + 1.00,
         current_sl=3740.0,
         atr=6.24,
         policy=pol,
         digits=2,
         cleared_milestones=["TP1"],
         apply_tp1_be_milestone=False,
-        auto_be_threshold=4.00,
+        auto_be_threshold=5.00,
+        auto_be_offset=2.00,
     )
-    assert r_40_high["auto_be_sl"] == pytest.approx(3766.51)
-    assert r_40_high["trail_armed"] is True
-    assert r_40_high["trail_dist"] == pytest.approx(6.20)
-    assert r_40_high["atr_sl"] == pytest.approx(3764.31)
-    assert r_40_high["stop_source"] == "AUTO_BE"
-    assert r_40_high["candidate_sl"] == pytest.approx(3766.51)
+    assert r_in_profit["auto_be_sl"] is None
+    assert r_in_profit["trail_armed"] is True
+    assert r_in_profit["trail_dist"] == pytest.approx(6.00)
+    assert r_in_profit["stop_source"] == "ATR_TRAIL"
+    assert r_in_profit["candidate_sl"] == pytest.approx(3761.51)
 
-    # 3. At +70.0 pips on high ATR (atr=6.24): ATR_TRAIL clears entry and takes over
-    r_70_high = dynamic_risk.compute_dynamic_atr_trail_stop(
+    # 3. At +50.0 pips on high ATR (atr=6.24): Auto-BE locks +20p above entry (3768.51), beating 60p trail (3765.51)
+    r_50_high = dynamic_risk.compute_dynamic_atr_trail_stop(
         direction="BUY",
         entry_price=3766.51,
-        live_price=3766.51 + 7.00,
-        prev_peak=3766.51 + 7.00,
-        current_sl=3766.51,
+        live_price=3766.51 + 5.00,
+        prev_peak=3766.51 + 5.00,
+        current_sl=3761.51,
         atr=6.24,
         policy=pol,
         digits=2,
         cleared_milestones=["TP1"],
         apply_tp1_be_milestone=False,
-        auto_be_threshold=4.00,
+        auto_be_threshold=5.00,
+        auto_be_offset=2.00,
     )
-    assert r_70_high["stop_source"] == "ATR_TRAIL"
-    assert r_70_high["candidate_sl"] == pytest.approx(3767.31)
+    assert r_50_high["auto_be_sl"] == pytest.approx(3768.51)
+    assert r_50_high["trail_armed"] is True
+    assert r_50_high["trail_dist"] == pytest.approx(6.00)
+    assert r_50_high["atr_sl"] == pytest.approx(3765.51)
+    assert r_50_high["stop_source"] == "AUTO_BE"
+    assert r_50_high["candidate_sl"] == pytest.approx(3768.51)
 
-    # 4. At +40.0 pips on calm ATR (atr=2.60): BOTH arm and ATR_TRAIL (3767.43) already beats BE
-    r_40_calm = dynamic_risk.compute_dynamic_atr_trail_stop(
+    # 4. At +70.0 pips on high ATR (atr=6.24, >= +60p stage 1): ATR_TRAIL tightens to 44.9p (3769.02) and beats +20p BE
+    r_70_high = dynamic_risk.compute_dynamic_atr_trail_stop(
         direction="BUY",
         entry_price=3766.51,
-        live_price=3766.51 + 4.00,
-        prev_peak=3766.51 + 4.00,
+        live_price=3766.51 + 7.00,
+        prev_peak=3766.51 + 7.00,
+        current_sl=3768.51,
+        atr=6.24,
+        policy=pol,
+        digits=2,
+        cleared_milestones=["TP1"],
+        apply_tp1_be_milestone=False,
+        auto_be_threshold=5.00,
+        auto_be_offset=2.00,
+    )
+    assert r_70_high["stop_source"] == "ATR_TRAIL"
+    assert r_70_high["trail_dist"] == pytest.approx(4.49)
+    assert r_70_high["candidate_sl"] == pytest.approx(3769.02)
+
+    # 5. At +50.0 pips on calm ATR (atr=2.60): ATR_TRAIL (3768.53) already beats +20p Auto-BE (3768.51)
+    r_50_calm = dynamic_risk.compute_dynamic_atr_trail_stop(
+        direction="BUY",
+        entry_price=3766.51,
+        live_price=3766.51 + 5.00,
+        prev_peak=3766.51 + 5.00,
         current_sl=3740.0,
         atr=2.60,
         policy=pol,
         digits=2,
         cleared_milestones=["TP1"],
         apply_tp1_be_milestone=False,
-        auto_be_threshold=4.00,
+        auto_be_threshold=5.00,
+        auto_be_offset=2.00,
     )
-    assert r_40_calm["auto_be_sl"] == pytest.approx(3766.51)
-    assert r_40_calm["trail_armed"] is True
-    assert r_40_calm["trail_dist"] == pytest.approx(3.08)
-    assert r_40_calm["atr_sl"] == pytest.approx(3767.43)
-    assert r_40_calm["stop_source"] == "ATR_TRAIL"
-    assert r_40_calm["candidate_sl"] == pytest.approx(3767.43)
+    assert r_50_calm["auto_be_sl"] == pytest.approx(3768.51)
+    assert r_50_calm["trail_armed"] is True
+    assert r_50_calm["trail_dist"] == pytest.approx(2.98)
+    assert r_50_calm["atr_sl"] == pytest.approx(3768.53)
+    assert r_50_calm["stop_source"] == "ATR_TRAIL"
+    assert r_50_calm["candidate_sl"] == pytest.approx(3768.53)
 
-    # 5. Tier progression at +40 -> +160 -> +240 -> +320 -> +400 pips (62.0 -> 45.1 -> 40.0 -> 34.9 -> 32.5 pips)
-    for mfe, exp_dist in [(4.0, 6.20), (16.0, 4.51), (24.0, 4.00), (32.0, 3.49), (40.0, 3.25)]:
+    # 6. Tier progression across 9 levels (+50 -> +60 -> +80 -> +100 -> +130 -> +160 -> +220 -> +300 -> +400 pips)
+    for mfe, exp_dist in [
+        (5.0, 6.00),
+        (6.0, 4.49),
+        (8.0, 4.00),
+        (10.0, 3.50),
+        (13.0, 3.20),
+        (16.0, 3.00),
+        (22.0, 2.80),
+        (30.0, 2.65),
+        (40.0, 2.50),
+    ]:
         r_tier = dynamic_risk.compute_dynamic_atr_trail_stop(
             direction="BUY",
             entry_price=3766.51,
@@ -1179,6 +1216,7 @@ def test_pure_atr_only_no_early_be_and_62_pip_scaling():
             atr=8.00,
             policy=pol,
             digits=2,
-            auto_be_threshold=4.00,
+            auto_be_threshold=5.00,
+            auto_be_offset=2.00,
         )
         assert r_tier["trail_dist"] == pytest.approx(exp_dist)

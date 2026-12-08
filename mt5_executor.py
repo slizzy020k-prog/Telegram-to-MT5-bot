@@ -34,6 +34,7 @@ from config import (
     DEFAULT_TP_STEP_PIPS,
     DYNAMIC_ATR_AUTO_BE_ENABLED,
     DYNAMIC_ATR_AUTO_BE_PIPS,
+    DYNAMIC_ATR_AUTO_BE_OFFSET_PIPS,
     DYNAMIC_ATR_AUTO_BE_PIP_SIZE_DOLLARS,
     DYNAMIC_ATR_BASELINE_DOLLARS,
     DYNAMIC_ATR_BE_ACTIVATION_CEILING_DOLLARS,
@@ -256,6 +257,7 @@ _CFG_IMPORT_SNAPSHOT: Dict[str, Any] = {
         "DYNAMIC_ATR_RELATIVE_SCALE_MULT",
         "DYNAMIC_ATR_AUTO_BE_ENABLED",
         "DYNAMIC_ATR_AUTO_BE_PIPS",
+        "DYNAMIC_ATR_AUTO_BE_OFFSET_PIPS",
         "DYNAMIC_ATR_AUTO_BE_PIP_SIZE_DOLLARS",
         "DYNAMIC_ATR_TP_TRAIL_ENABLED",
         "DYNAMIC_ATR_TP_LIFT_ATR_MULT",
@@ -987,6 +989,8 @@ class MT5Executor:
             return 0.10
         if "BTC" in upper:
             return 10.0
+        if "DJ30" in upper or "US30" in upper:
+            return 1.0
 
         info = self.get_symbol_info(symbol)
         if not info:
@@ -1681,6 +1685,7 @@ class MT5Executor:
             DYNAMIC_ATR_RELATIVE_SCALE_MULT=_cfg("DYNAMIC_ATR_RELATIVE_SCALE_MULT", DYNAMIC_ATR_RELATIVE_SCALE_MULT),
             DYNAMIC_ATR_AUTO_BE_ENABLED=_cfg("DYNAMIC_ATR_AUTO_BE_ENABLED", DYNAMIC_ATR_AUTO_BE_ENABLED),
             DYNAMIC_ATR_AUTO_BE_PIPS=_cfg("DYNAMIC_ATR_AUTO_BE_PIPS", DYNAMIC_ATR_AUTO_BE_PIPS),
+            DYNAMIC_ATR_AUTO_BE_OFFSET_PIPS=_cfg("DYNAMIC_ATR_AUTO_BE_OFFSET_PIPS", DYNAMIC_ATR_AUTO_BE_OFFSET_PIPS),
             DYNAMIC_ATR_AUTO_BE_PIP_SIZE_DOLLARS=_cfg("DYNAMIC_ATR_AUTO_BE_PIP_SIZE_DOLLARS", DYNAMIC_ATR_AUTO_BE_PIP_SIZE_DOLLARS),
             DYNAMIC_ATR_TP_TRAIL_ENABLED=_cfg("DYNAMIC_ATR_TP_TRAIL_ENABLED", DYNAMIC_ATR_TP_TRAIL_ENABLED),
             DYNAMIC_ATR_TP_LIFT_ATR_MULT=_cfg("DYNAMIC_ATR_TP_LIFT_ATR_MULT", DYNAMIC_ATR_TP_LIFT_ATR_MULT),
@@ -4729,11 +4734,21 @@ class MT5Executor:
                 positions = mt5.positions_get() or []
                 orders = mt5.orders_get() or []
             open_lots = round(
-                sum(_num(getattr(p, "volume", 0.0)) for p in positions if _int_num(getattr(p, "magic", 0), 0) == magic),
+                sum(
+                    _num(getattr(p, "volume", 0.0))
+                    for p in positions
+                    if _int_num(getattr(p, "magic", 0), 0) == magic
+                    and not any(tok in str(getattr(p, "symbol", "") or "").upper() for tok in ("DJ30", "US30"))
+                ),
                 2,
             )
             pending_lots = round(
-                sum(_num(getattr(o, "volume_current", 0.0)) for o in orders if _int_num(getattr(o, "magic", 0), 0) == magic),
+                sum(
+                    _num(getattr(o, "volume_current", 0.0))
+                    for o in orders
+                    if _int_num(getattr(o, "magic", 0), 0) == magic
+                    and not any(tok in str(getattr(o, "symbol", "") or "").upper() for tok in ("DJ30", "US30"))
+                ),
                 2,
             )
             return {
@@ -8743,9 +8758,11 @@ class MT5Executor:
         # Auto 30-pip BE threshold in dollars (verified pip convention: gold $0.10/pip).
         # 0.0 pip-size knob = use get_pip_size(symbol); >0 overrides explicitly. Opt-in.
         auto_be_threshold = None
+        auto_be_offset = 0.0
         if policy.auto_be_enabled:
             be_pip_sz = policy.auto_be_pip_size_dollars if policy.auto_be_pip_size_dollars > 0.0 else pip_size
             auto_be_threshold = max(0.0, policy.auto_be_pips) * be_pip_sz
+            auto_be_offset = max(0.0, getattr(policy, "auto_be_offset_pips", 0.0)) * be_pip_sz
         stops_buffer = self._compute_stops_buffer(sym_info)
         clamp_buffer = self._compute_sl_clamp_distance(sym_info)
         live_price = float(tick.bid) if is_buy else float(tick.ask)
@@ -9025,6 +9042,7 @@ class MT5Executor:
                 mfe_lock_prev_pct=lv.get("mfe_lock_pct_reached"),
                 mfe_lock_prev_profit=lv.get("mfe_lock_profit_reached"),
                 auto_be_threshold=auto_be_threshold,
+                auto_be_offset=auto_be_offset,
             )
             if trail_step.get("peak_price") is not None:
                 lv["dynamic_atr_trail_peak"] = trail_step["peak_price"]

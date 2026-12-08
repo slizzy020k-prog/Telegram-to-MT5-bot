@@ -9,6 +9,7 @@
 signals_state.json
 signals_state.json*
 signals_state_demo.json*
+us30_channel_state.json*
 sim_state.json
 start_copier_demo.bat
 trades_ledger.jsonl

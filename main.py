@@ -109,6 +109,20 @@ from config import (
     DYNAMIC_ATR_TP_TRAIL_ENABLED,
     DYNAMIC_ATR_TP_LIFT_ATR_MULT,
     DYNAMIC_ATR_TP_LIFT_PROGRESS_PCT,
+    US30_CHANNEL_IDS,
+    US30_SYMBOL,
+    US30_ORDER_LOT,
+    US30_AUTO_LOT_SCALING,
+    US30_BROKER_DATA_PREFERENCE,
+)
+from us30_channel import (
+    US30ChannelState,
+    is_us30_channel,
+    parse_us30_message,
+    execute_us30_action,
+    reconcile_us30_oco,
+    compute_us30_pending_from_history,
+    resolve_us30_order_lot,
 )
 from parser import (
     parse_message,
@@ -265,6 +279,18 @@ logger = setup_logger()
 
 # Shared Singletons
 state_mgr = StateManager(STATE_FILE_PATH)
+_us30_state = US30ChannelState(BASE_DIR / "us30_channel_state.json")
+_us30_atr_states: Dict[int, Dict[str, Any]] = {}
+_us30_locks: Dict[int, asyncio.Lock] = {}
+
+
+def _get_us30_lock() -> asyncio.Lock:
+    loop_key = id(asyncio.get_running_loop())
+    lock = _us30_locks.get(loop_key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _us30_locks[loop_key] = lock
+    return lock
 trade_ledger = TradeLedger(TRADES_LEDGER_PATH)
 executor = MT5Executor(dry_run=DRY_RUN)
 telethon_client: Optional[TelegramClient] = None
@@ -3449,6 +3475,9 @@ async def run_reconnect_catchup(reason: str = "startup") -> Dict[str, int]:
                     summary["edits"] += 1
 
         for chat_id in dedup_channels:
+            if is_us30_channel(chat_id, US30_CHANNEL_IDS):
+                await sync_us30_channel_startup(chat_id)
+                continue
             summary["channels"] += 1
             last_seen_id = state_mgr.get_last_seen_msg_id(chat_id)
             try:
@@ -4645,8 +4674,8 @@ async def _process_manual_positions_atr_tick() -> None:
     manual_positions = [
         p for p in (manual_positions_all or [])
         if str(getattr(p, "symbol", DEFAULT_SYMBOL) or DEFAULT_SYMBOL).strip().upper()
-        in {str(DEFAULT_SYMBOL).upper(), str(BTC_SYMBOL).upper()}
-        or any(tok in str(getattr(p, "symbol", "") or "").upper() for tok in ("XAU", "GOLD", "BTC"))
+        in {str(DEFAULT_SYMBOL).upper(), str(BTC_SYMBOL).upper(), str(getattr(config, "US30_SYMBOL", US30_SYMBOL)).upper()}
+        or any(tok in str(getattr(p, "symbol", "") or "").upper() for tok in ("XAU", "GOLD", "BTC", "DJ30", "US30"))
     ]
     live_tickets = {int(getattr(p, "ticket", 0) or 0) for p in (manual_positions or []) if getattr(p, "ticket", None)}
     for stale_t in [t for t in list(_manual_atr_states.keys()) if t not in live_tickets]:
@@ -4759,6 +4788,291 @@ async def _process_manual_positions_atr_tick() -> None:
             if cur_tp > 0.0:
                 lv["tp"] = cur_tp
         await _mt5_call(executor.evaluate_dynamic_atr_engine, sig)
+
+
+async def handle_us30_channel_message(event: Any) -> None:
+    """Exclusive message handler for US30 OCO Stop-Order channel (-1209897023)."""
+    msg = getattr(event, "message", None)
+    if not msg:
+        return
+    chat_id = _safe_chat_id(event)
+    msg_id = getattr(msg, "id", None)
+    raw_text = (getattr(msg, "message", None) or getattr(msg, "text", None) or "").strip()
+    if not raw_text:
+        return
+
+    pref_broker = str(getattr(config, "US30_BROKER_DATA_PREFERENCE", US30_BROKER_DATA_PREFERENCE) or "Cronos Markets")
+    action_obj = parse_us30_message(raw_text, preferred_broker=pref_broker)
+    action = str(action_obj.get("action") or "IGNORE")
+    if action == "IGNORE":
+        logger.info(f"[US30] Msg {msg_id} ignored ({action_obj.get('reason')}) | chat={chat_id}")
+        return
+
+    us30_sym = str(getattr(config, "US30_SYMBOL", US30_SYMBOL) or "DJ30.s")
+    _base_us30_lot = float(getattr(config, "US30_ORDER_LOT", US30_ORDER_LOT) or 0.1)
+    _auto_us30_lot = bool(getattr(config, "US30_AUTO_LOT_SCALING", US30_AUTO_LOT_SCALING)) and bool(
+        getattr(config, "AUTO_ADJUST_LOTS_TO_BALANCE", True)
+    )
+    us30_lot = await _mt5_call(
+        resolve_us30_order_lot,
+        executor,
+        us30_sym,
+        fallback_lot=_base_us30_lot,
+        auto_scale=_auto_us30_lot,
+    )
+
+    async with _get_us30_lock():
+        if _us30_state.has_processed_msg(msg_id):
+            logger.info(f"[US30] Msg {msg_id} already processed; skipping.")
+            return
+        res = await _mt5_call(
+            execute_us30_action,
+            action_obj,
+            executor,
+            _us30_state,
+            symbol=us30_sym,
+            lot=us30_lot,
+            msg_id=msg_id,
+        )
+
+    logger.info(f"[US30] Msg {msg_id} action={action} -> {res}")
+    lines: List[str] = []
+    if res.get("placed"):
+        placed_txt = ", ".join(
+            f"{p.get('order_type', p['direction'] + '_STOP').replace('_', ' ')} #{p['ticket']} @ {p['entry']} (SL={p['sl']}, TP={p['tp']})"
+            for p in res["placed"]
+        )
+        lines.append(f"• Placed: `{placed_txt}`")
+    if res.get("cancelled"):
+        can_txt = ", ".join(f"{c['direction']} #{c['ticket']} ({c['reason']})" for c in res["cancelled"])
+        lines.append(f"• Cancelled Pending: `{can_txt}`")
+    if res.get("closed"):
+        lines.append(f"• Closed Positions: `{res['closed']}`")
+    if res.get("failed"):
+        fail_txt = ", ".join(str(f.get("error") or f) for f in res["failed"])
+        lines.append(f"• Failed: `{fail_txt}`")
+    if lines:
+        await notify_saved_messages(
+            f"🇺🇸 **US30 Channel Action ({action}) [ID: {msg_id}]**\n"
+            f"• Symbol: `{res.get('symbol', us30_sym)}` | Lot: `{us30_lot}`\n" + "\n".join(lines)
+        )
+
+
+async def _process_us30_oco_tick() -> None:
+    """Reconcile US30 OCO pending orders and run Dynamic ATR SL + TP Lift on open US30 positions."""
+    us30_sym = str(getattr(config, "US30_SYMBOL", US30_SYMBOL) or "DJ30.s")
+    if _us30_state.data.get("pending_orders") or _us30_state.data.get("open_positions"):
+        async with _get_us30_lock():
+            ev = await _mt5_call(reconcile_us30_oco, executor, _us30_state, symbol=us30_sym)
+        if ev.get("oco_cancelled"):
+            can_txt = ", ".join(
+                f"{c['direction']} STOP #{c['ticket']} (because {c['filled_direction']} filled)"
+                for c in ev["oco_cancelled"]
+            )
+            logger.info(f"[US30 OCO] {can_txt}")
+            await notify_saved_messages(f"⚡ **US30 OCO Cancelled Opposite Stop**\n• Symbol: `{us30_sym}`\n• {can_txt}")
+
+    live_us30_pos = await _mt5_call(executor.get_bot_positions, us30_sym) or []
+    live_tickets = {int(getattr(p, "ticket", 0) or 0) for p in live_us30_pos if getattr(p, "ticket", None)}
+    for stale_t in [t for t in list(_us30_atr_states.keys()) if t not in live_tickets]:
+        _us30_atr_states.pop(stale_t, None)
+
+    for pos in live_us30_pos:
+        t_int = int(getattr(pos, "ticket", 0) or 0)
+        if t_int <= 0:
+            continue
+        pos_sym = getattr(pos, "symbol", us30_sym) or us30_sym
+        pos_dir = "BUY" if int(getattr(pos, "type", 0)) == 0 else "SELL"
+        entry_px = float(getattr(pos, "price_open", 0.0) or 0.0)
+        cur_sl = float(getattr(pos, "sl", 0.0) or 0.0)
+        cur_tp = float(getattr(pos, "tp", 0.0) or 0.0)
+        sig = _us30_atr_states.get(t_int)
+        if sig is None:
+            tp_levels: Dict[str, float] = {}
+            if cur_tp > 0.0:
+                step_list = [TP2_STEP_PIPS, TP3_STEP_PIPS, TP4_STEP_PIPS, TP5_STEP_PIPS]
+                tp_levels = derive_tp_levels([cur_tp], direction=pos_dir, pip_size=1.0, step_pips=step_list)
+            sig = {
+                "symbol": pos_sym,
+                "direction": pos_dir,
+                "status": "ACTIVE",
+                "sl": cur_sl if cur_sl > 0.0 else None,
+                "broker_sl": cur_sl if cur_sl > 0.0 else None,
+                "market_tickets": [t_int],
+                "pending_tickets": [],
+                "runner_ticket": t_int,
+                "runner_tickets": [t_int],
+                "runner_layers": ["L1"],
+                "tp_stage": "TP1",
+                "runner_max_tp_stage": 5,
+                "tp_levels": dict(tp_levels),
+                "layers": {
+                    "L1": {
+                        "ticket": t_int,
+                        "status": "OPEN",
+                        "order_type": "MARKET",
+                        "entry_price": entry_px,
+                        "sl": cur_sl if cur_sl > 0.0 else None,
+                        "initial_sl": cur_sl if cur_sl > 0.0 else None,
+                        "broker_sl": cur_sl if cur_sl > 0.0 else None,
+                        "tp": cur_tp if cur_tp > 0.0 else tp_levels.get("TP1"),
+                        "tp_stage": "TP1",
+                        "lot": float(getattr(pos, "volume", 0.1) or 0.1),
+                    }
+                },
+            }
+            _us30_atr_states[t_int] = sig
+            logger.info(
+                f"🛡️ [US30 ATR INIT] #{t_int} ({pos_dir} {pos_sym}): "
+                f"SL={cur_sl} TP1={cur_tp} | TPs={tp_levels}"
+            )
+        else:
+            lv = sig["layers"]["L1"]
+            if cur_sl > 0.0:
+                lv["broker_sl"] = cur_sl
+                lv["sl"] = cur_sl
+                if lv.get("initial_sl") is None:
+                    lv["initial_sl"] = cur_sl
+            if cur_tp > 0.0:
+                lv["tp"] = cur_tp
+        dt_res = await _mt5_call(executor.evaluate_dynamic_atr_engine, sig)
+        if isinstance(dt_res, dict) and dt_res.get("tp_lifted_tickets"):
+            atr_v = float(dt_res.get("atr", 0.0) or 0.0)
+            for tk, lk, old_tp, new_tp, stage_name in dt_res["tp_lifted_tickets"]:
+                logger.info(f"📈 [US30 TP LIFT] #{tk} ({pos_sym}) -> {stage_name}: TP {old_tp} -> {new_tp} (ATR=${atr_v:.2f})")
+                await notify_saved_messages(
+                    f"📈 **US30 Dynamic Trailing TP Lift -> {stage_name} [#{tk}]**\n"
+                    f"• Symbol: `{pos_sym}` | TP Lifted: `{old_tp}` ➔ `{new_tp}` (M5 ATR=`{atr_v:.2f}`)"
+                )
+
+
+async def sync_us30_channel_startup(chat_id: Any) -> None:
+    """Scan today's US30 channel messages on startup/reconnect and place still-valid pending orders."""
+    if not telethon_client or session_trading_blocked():
+        return
+    get_msgs_fn = getattr(telethon_client, "get_messages", None)
+    if not callable(get_msgs_fn):
+        return
+
+    raw_candidates: List[Any] = [chat_id]
+    try:
+        cid_int = int(str(chat_id).strip())
+        s_cid = str(cid_int)
+        if s_cid.startswith("-100") and len(s_cid) > 4:
+            alt = int("-" + s_cid[4:])
+        elif cid_int < 0:
+            alt = int("-100" + str(abs(cid_int)))
+        else:
+            alt = None
+        if alt is not None and alt not in raw_candidates:
+            raw_candidates.append(alt)
+    except (TypeError, ValueError):
+        pass
+
+    msgs = None
+    resolved_chat = chat_id
+    last_err: Optional[Exception] = None
+    for cand in raw_candidates:
+        try:
+            raw_res = get_msgs_fn(cand, limit=30)
+            msgs = await asyncio.wait_for(raw_res, timeout=10.0) if inspect.isawaitable(raw_res) else raw_res
+            resolved_chat = cand
+            break
+        except Exception as err:
+            last_err = err
+    if msgs is None:
+        logger.warning(f"[US30 STARTUP] Could not fetch messages for chat {chat_id} (tried {raw_candidates}): {last_err}")
+        return
+
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_msgs: List[Tuple[int, str]] = []
+    for m in msgs or []:
+        mid = getattr(m, "id", None)
+        if not isinstance(mid, int) or isinstance(mid, bool):
+            continue
+        m_dt = getattr(m, "date", None)
+        if isinstance(m_dt, datetime):
+            m_utc = m_dt if m_dt.tzinfo is not None else m_dt.replace(tzinfo=timezone.utc)
+            if m_utc < today_start:
+                continue
+        txt = (getattr(m, "message", None) or getattr(m, "text", None) or "").strip()
+        if txt:
+            today_msgs.append((mid, txt))
+
+    us30_sym = str(getattr(config, "US30_SYMBOL", US30_SYMBOL) or "DJ30.s")
+    _base_us30_lot = float(getattr(config, "US30_ORDER_LOT", US30_ORDER_LOT) or 0.1)
+    _auto_us30_lot = bool(getattr(config, "US30_AUTO_LOT_SCALING", US30_AUTO_LOT_SCALING)) and bool(
+        getattr(config, "AUTO_ADJUST_LOTS_TO_BALANCE", True)
+    )
+    us30_lot = await _mt5_call(
+        resolve_us30_order_lot,
+        executor,
+        us30_sym,
+        fallback_lot=_base_us30_lot,
+        auto_scale=_auto_us30_lot,
+    )
+    pref_broker = str(getattr(config, "US30_BROKER_DATA_PREFERENCE", US30_BROKER_DATA_PREFERENCE) or "Cronos Markets")
+
+    await _mt5_call(executor.ensure_symbol, us30_sym)
+    tick = await _mt5_call(executor.get_tick, us30_sym)
+    bid = float(getattr(tick, "bid", 0.0) or 0.0) if tick else 0.0
+    ask = float(getattr(tick, "ask", 0.0) or 0.0) if tick else 0.0
+
+    plan = compute_us30_pending_from_history(
+        today_msgs,
+        preferred_broker=pref_broker,
+        bid=bid,
+        ask=ask,
+    )
+    valid_orders = list(plan.get("orders") or [])
+    crossed = list(plan.get("skipped_crossed") or [])
+    last_msg_id = plan.get("last_msg_id")
+
+    logger.info(
+        f"[US30 STARTUP] Scanned {len(today_msgs)} today msgs from {resolved_chat} | "
+        f"{us30_sym} tick={bid}/{ask} | valid={len(valid_orders)} | crossed={len(crossed)} | last_msg_id={last_msg_id}"
+    )
+    if not valid_orders:
+        return
+
+    async with _get_us30_lock():
+        unprocessed_orders = [
+            o for o in valid_orders
+            if not _us30_state.has_processed_msg(o.get("msg_id"))
+        ]
+        if not unprocessed_orders:
+            seen_ids = sorted({o.get("msg_id") for o in valid_orders if o.get("msg_id") is not None})
+            logger.info(f"[US30 STARTUP] All valid orders already processed ({seen_ids}); skipping replay.")
+            return
+        res = await _mt5_call(
+            execute_us30_action,
+            {"action": "PLACE_STOP_ORDERS", "instrument": "US30", "orders": unprocessed_orders},
+            executor,
+            _us30_state,
+            symbol=us30_sym,
+            lot=us30_lot,
+            msg_id=None,
+        )
+        for o in unprocessed_orders:
+            _us30_state.mark_processed_msg(o.get("msg_id"))
+        _us30_state.save()
+
+    logger.info(f"[US30 STARTUP] Sync execution result -> {res}")
+    notes: List[str] = []
+    if res.get("placed"):
+        placed_txt = ", ".join(
+            f"{p.get('order_type', p['direction'] + '_STOP').replace('_', ' ')} #{p['ticket']} @ {p['entry']} (SL={p['sl']}, TP={p['tp']})"
+            for p in res["placed"]
+        )
+        notes.append(f"• Placed: `{placed_txt}`")
+    if res.get("failed"):
+        fail_txt = ", ".join(str(f.get("error") or f) for f in res["failed"])
+        notes.append(f"• Failed: `{fail_txt}`")
+    if notes:
+        await notify_saved_messages(
+            f"🇺🇸 **US30 Startup Sync [Last ID: {last_msg_id}]**\n"
+            f"• Symbol: `{res.get('symbol', us30_sym)}` | Lot: `{us30_lot}`\n" + "\n".join(notes)
+        )
 
 
 async def tp1_proximity_watcher_task() -> None:
@@ -4910,6 +5224,7 @@ async def tp1_proximity_watcher_task() -> None:
 
             if mt5_connected:
                 await _process_manual_positions_atr_tick()
+                await _process_us30_oco_tick()
 
         except asyncio.CancelledError:
             break
@@ -6119,6 +6434,9 @@ async def handle_new_message(event: Any) -> None:
     if not msg:
         return
     chat_id = _safe_chat_id(event)
+    if is_us30_channel(chat_id, getattr(config, "US30_CHANNEL_IDS", US30_CHANNEL_IDS)):
+        await handle_us30_channel_message(event)
+        return
     pending_notify: Optional[Tuple[Optional[str], bool]] = None
     async with _get_signal_lock(chat_id, msg.id):
         pending_notify = await _handle_new_message_unlocked(event)
@@ -7512,6 +7830,8 @@ async def handle_message_edited(event: Any) -> None:
     if not msg:
         return
     chat_id = _safe_chat_id(event)
+    if is_us30_channel(chat_id, getattr(config, "US30_CHANNEL_IDS", US30_CHANNEL_IDS)):
+        return
     pending_notify: Optional[Tuple[Optional[str], bool]] = None
     async with _get_signal_lock(chat_id, msg.id):
         pending_notify = await _handle_message_edited_unlocked(event)

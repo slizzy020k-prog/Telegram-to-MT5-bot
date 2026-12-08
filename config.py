@@ -395,6 +395,17 @@ try:
 except Exception:
     CHANNEL_IDS = [-1001234567890]
 
+# Exclusive US30 OCO Stop-Order channel settings (isolated from all other channels)
+from us30_channel import parse_channel_id_set as _parse_us30_channel_ids
+
+US30_CHANNEL_IDS: List[int] = _parse_us30_channel_ids(
+    os.getenv("US30_CHANNEL_IDS", "-1209897023,-1001209897023")
+)
+US30_SYMBOL: str = (os.getenv("US30_SYMBOL") or "DJ30.s").strip()
+US30_ORDER_LOT: float = _env_float("US30_ORDER_LOT", 0.1, min_val=0.01, max_val=100.0)
+US30_AUTO_LOT_SCALING: bool = _env_bool("US30_AUTO_LOT_SCALING", True)
+US30_BROKER_DATA_PREFERENCE: str = (os.getenv("US30_BROKER_DATA_PREFERENCE") or "Cronos Markets").strip()
+
 # Saved Messages ("me") telegram notifications & Dry-run mode
 NOTIFY_SAVED_MESSAGES: bool = _env_bool("NOTIFY_SAVED_MESSAGES", True)
 DRY_RUN: bool = _env_bool("DRY_RUN", False)
@@ -706,6 +717,9 @@ DYNAMIC_ATR_AUTO_BE_ENABLED: bool = _env_bool("DYNAMIC_ATR_AUTO_BE_ENABLED", Fal
 MANAGE_MANUAL_TRADES_ATR: bool = _env_bool("MANAGE_MANUAL_TRADES_ATR", False)
 DYNAMIC_ATR_AUTO_BE_PIPS: float = _env_float(
     "DYNAMIC_ATR_AUTO_BE_PIPS", 30.0, min_val=0.0, max_val=1000.0
+)
+DYNAMIC_ATR_AUTO_BE_OFFSET_PIPS: float = _env_float(
+    "DYNAMIC_ATR_AUTO_BE_OFFSET_PIPS", 0.0, min_val=0.0, max_val=1000.0
 )
 # Pip-size source for auto-BE: 0.0 = use executor.get_pip_size(symbol) (verified gold $0.10);
 # >0 overrides the dollar value of one provider pip explicitly.
