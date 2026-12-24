@@ -130,6 +130,7 @@ def test_normalize_lot_to_symbol_and_scale_layer_lots():
 
 
 def test_allocate_4layer_lots_atomic_budget_cap(monkeypatch):
+    monkeypatch.setattr(config, "LOT_CAP_INCLUDE_PENDING", False)  # earlier active-only policy
     monkeypatch.setattr(config, "ENFORCE_HIGH_RISK_LOT_CAP", True)
     ex = MT5Executor(dry_run=True)
     ex.connect()

@@ -223,7 +223,7 @@ def _scale_distance_tiers(raw: str, scale: float) -> str:
         try:
             k_v = float(k_s.strip()) * scale
             v_v = float(v_s.strip()) * scale
-            out.append(f"{round(k_v, 4)}:{round(v_v, 4)}")
+            out.append(f"{round(k_v, 8)}:{round(v_v, 8)}")
         except (TypeError, ValueError):
             out.append(part)
     return ",".join(out)
@@ -235,30 +235,30 @@ def scale_dynamic_risk_policy(policy: DynamicRiskPolicy, scale: float) -> Dynami
         return policy
     return replace(
         policy,
-        atr_baseline_dollars=round(policy.atr_baseline_dollars * scale, 4),
-        sl_min_dollars=round(policy.sl_min_dollars * scale, 4),
-        sl_max_dollars=round(policy.sl_max_dollars * scale, 4),
-        tp_min_dollars=round(policy.tp_min_dollars * scale, 4),
-        tp_max_dollars=round(policy.tp_max_dollars * scale, 4),
-        trail_extended_mfe_dollars=round(policy.trail_extended_mfe_dollars * scale, 4),
-        trail_homerun_mfe_dollars=round(policy.trail_homerun_mfe_dollars * scale, 4),
-        trail_min_dollars=round(policy.trail_min_dollars * scale, 4),
-        trail_max_dollars=round(policy.trail_max_dollars * scale, 4),
-        trail_extended_min_dollars=round(policy.trail_extended_min_dollars * scale, 4),
-        trail_extended_max_dollars=round(policy.trail_extended_max_dollars * scale, 4),
-        trail_homerun_min_dollars=round(policy.trail_homerun_min_dollars * scale, 4),
-        trail_homerun_max_dollars=round(policy.trail_homerun_max_dollars * scale, 4),
-        trail_step_dollars=round(policy.trail_step_dollars * scale, 4),
-        be_min_mfe_dollars=round(policy.be_min_mfe_dollars * scale, 4),
-        be_min_distance_dollars=round(policy.be_min_distance_dollars * scale, 4),
-        be_lock_offset_dollars=round(policy.be_lock_offset_dollars * scale, 4),
-        trail_activation_ceiling_dollars=round(policy.trail_activation_ceiling_dollars * scale, 4),
-        trail_min_activation_dollars=round(policy.trail_min_activation_dollars * scale, 4),
-        be_activation_ceiling_dollars=round(policy.be_activation_ceiling_dollars * scale, 4),
+        atr_baseline_dollars=round(policy.atr_baseline_dollars * scale, 8),
+        sl_min_dollars=round(policy.sl_min_dollars * scale, 8),
+        sl_max_dollars=round(policy.sl_max_dollars * scale, 8),
+        tp_min_dollars=round(policy.tp_min_dollars * scale, 8),
+        tp_max_dollars=round(policy.tp_max_dollars * scale, 8),
+        trail_extended_mfe_dollars=round(policy.trail_extended_mfe_dollars * scale, 8),
+        trail_homerun_mfe_dollars=round(policy.trail_homerun_mfe_dollars * scale, 8),
+        trail_min_dollars=round(policy.trail_min_dollars * scale, 8),
+        trail_max_dollars=round(policy.trail_max_dollars * scale, 8),
+        trail_extended_min_dollars=round(policy.trail_extended_min_dollars * scale, 8),
+        trail_extended_max_dollars=round(policy.trail_extended_max_dollars * scale, 8),
+        trail_homerun_min_dollars=round(policy.trail_homerun_min_dollars * scale, 8),
+        trail_homerun_max_dollars=round(policy.trail_homerun_max_dollars * scale, 8),
+        trail_step_dollars=round(policy.trail_step_dollars * scale, 8),
+        be_min_mfe_dollars=round(policy.be_min_mfe_dollars * scale, 8),
+        be_min_distance_dollars=round(policy.be_min_distance_dollars * scale, 8),
+        be_lock_offset_dollars=round(policy.be_lock_offset_dollars * scale, 8),
+        trail_activation_ceiling_dollars=round(policy.trail_activation_ceiling_dollars * scale, 8),
+        trail_min_activation_dollars=round(policy.trail_min_activation_dollars * scale, 8),
+        be_activation_ceiling_dollars=round(policy.be_activation_ceiling_dollars * scale, 8),
         trail_distance_tiers=_scale_distance_tiers(policy.trail_distance_tiers, scale),
-        mfe_lock_cost_floor_dollars=round(policy.mfe_lock_cost_floor_dollars * scale, 4),
-        mfe_lock_atr_min_dollars=round(policy.mfe_lock_atr_min_dollars * scale, 4),
-        mfe_lock_atr_max_dollars=round(policy.mfe_lock_atr_max_dollars * scale, 4),
+        mfe_lock_cost_floor_dollars=round(policy.mfe_lock_cost_floor_dollars * scale, 8),
+        mfe_lock_atr_min_dollars=round(policy.mfe_lock_atr_min_dollars * scale, 8),
+        mfe_lock_atr_max_dollars=round(policy.mfe_lock_atr_max_dollars * scale, 8),
     )
 
 

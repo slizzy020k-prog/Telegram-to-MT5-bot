@@ -439,6 +439,9 @@ def replay(steps: Sequence[Step], signals: Sequence[dict], settings, costs: Cost
                 notes.append(f"Message {position} is not a new signal; ignored.")
                 continue
             symbol = str(parsed.get("symbol") or "XAUUSD").split(".")[0].upper()
+            if symbol not in PIP:
+                notes.append(f"Message {position}: {symbol} replay is not supported; ignored.")
+                continue
             parsed_policies.setdefault(symbol, _policies(settings, symbol))
             atr = atrs[key].value
             signal = plan_signal(position, raw, step.open, atr, settings, costs, parsed_policies[symbol][0], parsed)

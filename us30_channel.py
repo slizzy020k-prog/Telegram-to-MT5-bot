@@ -793,9 +793,9 @@ def resolve_us30_order_lot(
         capital = float(dry_cap) if dry_cap is not None else 200.0
     else:
         fin = executor.get_account_financials()
-        bal = float(fin.get("balance", 0.0) or 0.0)
-        cred = float(fin.get("credit", 0.0) or 0.0)
-        capital = bal if bal > 0.0 else cred
+        capital = float(fin.get("balance", 0.0) or 0.0)  # broker credit is not counted
+        if capital <= 0.0:
+            return 0.0  # unknown balance: the order is then refused
 
     resolved_sym = executor.resolve_symbol(symbol) if hasattr(executor, "resolve_symbol") else symbol
     sym_info = executor.get_symbol_info(resolved_sym) if hasattr(executor, "get_symbol_info") else None

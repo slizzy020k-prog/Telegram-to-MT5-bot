@@ -15,6 +15,8 @@ from typing import Optional, Dict, Any, List, Tuple, Callable, Sequence
 from telethon import TelegramClient, events
 
 import config
+from price_report import build_price_report
+from instruments import BTCXAU_PIP, is_btcxau, round_price
 from config import (
     BASE_DIR,
     TELEGRAM_API_ID,
@@ -2400,13 +2402,13 @@ def _is_message_tombstoned(chat_id: Optional[int | str], msg_id: Any) -> bool:
 
 
 def _get_live_entry_price(tick: Any, direction: str) -> Optional[float]:
-    """Return the relevant live entry price (bid for SELL, ask for BUY), rounded to 2 decimals."""
+    """Return the relevant live entry price (bid for SELL, ask for BUY), rounded to the price precision."""
     if not tick:
         return None
     dir_up = str(direction or "").upper()
     raw_px = getattr(tick, "bid", None) if dir_up == "SELL" else getattr(tick, "ask", None)
     if isinstance(raw_px, (int, float)) and not isinstance(raw_px, bool) and raw_px > 0:
-        return round(float(raw_px), 2)
+        return round_price(float(raw_px))
     return None
 
 
@@ -2711,7 +2713,7 @@ async def _delayed_sell_now_task(
                 current_price = _get_live_entry_price(current_tick, direction)
 
                 if isinstance(initial_price, (int, float)) and not isinstance(initial_price, bool):
-                    init_val = round(float(initial_price), 2)
+                    init_val = round_price(float(initial_price))
                     if current_price is None:
                         is_favorable = False
                     elif direction == "SELL":
@@ -4517,8 +4519,8 @@ async def _process_pre_tp1_or_backstop_tick(msg_id: str, sig: Dict[str, Any]) ->
                 step_list = None
                 fb_note = f"+{FALLBACK_TP1_PIPS} pips"
             _fr_off = TP_FRONT_RUN_OFFSET * _fb_scale
-            raw_tp1 = round(curr_price + pip_offset, 2) if direction == "BUY" else round(curr_price - pip_offset, 2)
-            final_tp = round(raw_tp1 - _fr_off, 2) if direction == "BUY" else round(raw_tp1 + _fr_off, 2)
+            raw_tp1 = round_price(curr_price + pip_offset) if direction == "BUY" else round_price(curr_price - pip_offset)
+            final_tp = round_price(raw_tp1 - _fr_off) if direction == "BUY" else round_price(raw_tp1 + _fr_off)
             tp_levels = derive_tp_levels([raw_tp1], direction=direction, pip_size=pip_size, step_pips=step_list)
             layers = sig.get("layers") if isinstance(sig.get("layers"), dict) else {}
             market_set = set(sig.get("market_tickets", []))
@@ -6253,8 +6255,11 @@ async def _handle_new_message_unlocked(event: Any) -> Optional[Tuple[Optional[st
                 and float(initial_price) > 0.0
             ):
                 is_buy_stub = direction.upper() == "BUY"
-                exec_sl = round(float(initial_price) - 10.0, 2) if is_buy_stub else round(float(initial_price) + 10.0, 2)
-                stub_tp = round(float(initial_price) + 5.0, 2) if is_buy_stub else round(float(initial_price) - 5.0, 2)
+                # 100 and 50 gold pips; BTCXAU uses the same pips, not the same price distance.
+                stub_scale = BTCXAU_PIP / 0.10 if is_btcxau(symbol) else 1.0
+                sl_step, tp_step = 10.0 * stub_scale, 5.0 * stub_scale
+                exec_sl = round_price(float(initial_price) + (-sl_step if is_buy_stub else sl_step))
+                stub_tp = round_price(float(initial_price) + (tp_step if is_buy_stub else -tp_step))
                 exec_final_tp = stub_tp
                 exec_raw_tp1 = stub_tp
                 exec_tp_levels = {"TP1": stub_tp}
@@ -6607,14 +6612,14 @@ def _populate_fill_entry_from_exec(
         is_buy = str(direction or "BUY").strip().upper() == "BUY"
         raw_t = getattr(tick, "ask", None) if is_buy else getattr(tick, "bid", None)
         if _is_num(raw_t) and float(raw_t) > 0.0:
-            fill_px = round(float(raw_t), 2)
+            fill_px = round_price(float(raw_t))
     if not _is_num(fill_px) and _is_num(fallback_px) and float(fallback_px) > 0.0:
-        fill_px = round(float(fallback_px), 2)
+        fill_px = round_price(float(fallback_px))
     if _is_num(fill_px) and float(fill_px) > 0.0:
-        l_data["entry_price"] = round(float(fill_px), 2)
-        l_data["entry"] = round(float(fill_px), 2)
+        l_data["entry_price"] = round_price(float(fill_px))
+        l_data["entry"] = round_price(float(fill_px))
         if not _is_num(sig.get("recorded_entry_price")):
-            sig["recorded_entry_price"] = round(float(fill_px), 2)
+            sig["recorded_entry_price"] = round_price(float(fill_px))
     if _is_num(lot) and float(lot) > 0.0:
         l_data.setdefault("remaining_lot", round(float(lot), 4))
 
@@ -6915,9 +6920,9 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
     elif raw_tp1 is not None:
         _edit_fr_off = TP_FRONT_RUN_OFFSET * ((pip_size / 0.10) if pip_size and pip_size > 0 else 1.0)
         new_tp = (
-            round(float(raw_tp1) - _edit_fr_off, 2)
+            round_price(float(raw_tp1) - _edit_fr_off)
             if str(direction).upper() == "BUY"
-            else round(float(raw_tp1) + _edit_fr_off, 2)
+            else round_price(float(raw_tp1) + _edit_fr_off)
         )
     else:
         new_tp = parsed.final_tp if parsed.final_tp is not None else existing_signal.get("final_tp")
@@ -7136,14 +7141,14 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
                             # fill time -- stamp it here.
                             stamp_fill_times(existing_signal, l_data)
                             if p_open_ed > 0.0:
-                                l_data["entry_price"] = round(p_open_ed, 2)
-                                l_data["entry"] = round(p_open_ed, 2)
+                                l_data["entry_price"] = round_price(p_open_ed)
+                                l_data["entry"] = round_price(p_open_ed)
                                 if not _is_num(existing_signal.get("recorded_entry_price")):
-                                    existing_signal["recorded_entry_price"] = round(p_open_ed, 2)
+                                    existing_signal["recorded_entry_price"] = round_price(p_open_ed)
                             if p_vol_ed > 0.0:
                                 l_data["remaining_lot"] = round(p_vol_ed, 4)
                             if p_sl_ed > 0.0:
-                                l_data["broker_sl"] = round(p_sl_ed, 2)
+                                l_data["broker_sl"] = round_price(p_sl_ed)
                     logger.info(
                         f"Pre-edit reconciliation: Pending order #{pt} already filled on MT5; "
                         f"promoted to market_tickets for Msg ID {msg_id}."
@@ -7157,9 +7162,9 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
     is_legacy = StateManager.is_legacy_3layer({"layers": layers})
 
     if raw_tp2:
-        legacy_runner_tp = round(raw_tp2, 2)
+        legacy_runner_tp = round_price(raw_tp2)
     elif raw_tp1:
-        legacy_runner_tp = round(raw_tp1 + DEFAULT_TP_STEP_PIPS * pip_size, 2) if direction == "BUY" else round(raw_tp1 - DEFAULT_TP_STEP_PIPS * pip_size, 2)
+        legacy_runner_tp = round_price(raw_tp1 + DEFAULT_TP_STEP_PIPS * pip_size) if direction == "BUY" else round_price(raw_tp1 - DEFAULT_TP_STEP_PIPS * pip_size)
     else:
         legacy_runner_tp = new_tp
 
@@ -7353,9 +7358,9 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
                 if raw_tp1 is not None:
                     pip_distance_20 = TP1_CLOSE_PROXIMITY_PIPS * 0.10
                     if is_buy_dir:
-                        scaled_prox_price = round(float(raw_tp1) - pip_distance_20, 2)
+                        scaled_prox_price = round_price(float(raw_tp1) - pip_distance_20)
                     else:
-                        scaled_prox_price = round(float(raw_tp1) + pip_distance_20, 2)
+                        scaled_prox_price = round_price(float(raw_tp1) + pip_distance_20)
 
     tp1_changed_pre_tp1 = (
         not existing_signal.get("tp1_reached")
@@ -7390,7 +7395,7 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
         else:
             desired_pending_targets = raw_desired
     elif parsed.single_price is not None:
-        sp_rounded = round(float(parsed.single_price), 2)
+        sp_rounded = round_price(float(parsed.single_price))
         fn_fr = getattr(executor, "_apply_limit_entry_front_run", None)
         if callable(fn_fr) and not is_stop_order and order_intent != "STOP":
             sp_rounded = fn_fr(
@@ -7412,7 +7417,7 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
             t = l_data.get("ticket")
             if not t or t not in pending_tickets or l_name not in desired_pending_targets:
                 continue
-            desired_px = round(float(desired_pending_targets[l_name]), 2)
+            desired_px = round_price(float(desired_pending_targets[l_name]))
             old_px = l_data.get("target_price")
             if old_px is not None and abs(float(old_px) - desired_px) < 0.01:
                 continue
@@ -7693,7 +7698,7 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
                 ]
 
             occupied_prices: List[float] = [
-                round(float(ld["target_price"]), 2)
+                round_price(float(ld["target_price"]))
                 for ld in layers.values()
                 if isinstance(ld, dict)
                 and ld.get("ticket") is not None
@@ -7710,8 +7715,8 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
                 existing_layer = layers.get(l_name)
                 if (isinstance(existing_layer, dict) and existing_layer.get("status") in ("OPEN", "PENDING", "CLOSED", "RUNNER")) or l_lot <= 0.0:
                     continue
-                target_px_rounded = round(float(target_px), 2)
-                if any(abs(target_px_rounded - op) < 0.01 for op in occupied_prices):
+                target_px_rounded = round_price(float(target_px))
+                if any(abs(target_px_rounded - op) < (0.01 if target_px_rounded >= 500.0 else 0.00001) for op in occupied_prices):
                     continue
                 t, o_type = await _mt5_call(
                     _place_edit_layer_order,
@@ -8223,9 +8228,20 @@ async def handle_saved_messages_command(event: Any) -> None:
         for prefix in (
             "🏆", "🚀", "🛡️", "💰", "🚪", "🎯", "⚠️", "❌", "⏳", "✏️", "🏦", "🚨",
             "🧪", "🏃", "✅", "📋", "🤖", "⚪", "🚫", "🔄", "ℹ️", "💳", "🛑", "🔒",
-            "🟢", "🔴", "🩺", "🗑️", "🛠️",
+            "🟢", "🔴", "🩺", "🗑️", "🛠️", "📊",
         )
     ):
+        return
+
+    if text in ("/prices", "prices", "/price", "price"):
+        instruments = (
+            ("XAUUSD", str(getattr(config, "DEFAULT_SYMBOL", DEFAULT_SYMBOL))),
+            ("DJ30", str(getattr(config, "US30_SYMBOL", US30_SYMBOL))),
+            ("BTCUSD", str(getattr(config, "BTC_SYMBOL", BTC_SYMBOL))),
+            ("BTCXAU", str(getattr(config, "BTCXAU_SYMBOL", "BTCXAU"))),
+        )
+        period = int(getattr(config, "DYNAMIC_ATR_PERIOD", 14) or 14)
+        await event.reply(await _mt5_call(build_price_report, executor, instruments, period))
         return
 
     # LIVE CONTROL: dailywin

@@ -28,7 +28,7 @@ from dashboard.telegram_service import CODE_SENT, PASSWORD_NEEDED
 SYMBOL_KEYS = {"XAUUSD": "DEFAULT_SYMBOL", "DJ30": "US30_SYMBOL", "BTCUSD": "BTC_SYMBOL",
                "BTCXAU": "BTCXAU_SYMBOL"}
 SUPPORT = {"XAUUSD": "AUTOMATED", "DJ30": "AUTOMATED · US30 CHANNEL", "BTCUSD": "AUTOMATED",
-           "BTCXAU": "MONITORING ONLY"}
+           "BTCXAU": "TRADING OFF"}
 SIZING = ("RISK_LOT_MULTIPLIER", "MAX_ORDERS_PER_SIGNAL", "ENFORCE_HIGH_RISK_LOT_CAP", "CAP_TRADES_TO_LOT_CAP",
           "AUTO_ADJUST_LOTS_TO_BALANCE")
 ACCOUNT = ("DAILY_LOSS_PAUSE_PCT", "EMERGENCY_CUTOFF_LOSS_PCT", "FLOAT_LOSS_FORCE_CLOSE_PCT",
@@ -361,7 +361,9 @@ class PagesMixin:
     # -- symbol mapping --------------------------------------------------------
     def _layout_symbols(self, x0, y0, x1, y1):
         self._title(x0, y0, "Symbol Mapping",
-                    "Your broker's name for each instrument. BTCXAU is monitored only and is never traded.", x1 - x0)
+                    "Your broker's name for each instrument. " + (
+                        "BTCXAU trading is switched on in .env." if self.btcxau_on() else
+                        "BTCXAU is not traded unless BTCXAU_TRADING_ENABLED=true is set in .env."), x1 - x0)
         width = (x1 - x0 - 36) / 4
         top, bottom = y0 + 46, y1 - 38
         self._symbol_cards = {}
@@ -371,8 +373,10 @@ class PagesMixin:
             accent = t.VIOLET if key == "BTCXAU" else t.CYAN
             self.canvas.panel((x, top, x + width, bottom), accent, 14, 70, t.PANEL, t.PANEL)
             self.canvas.glow_text(x + 12, top + 6, key, 16, t.CYAN, accent)
-            self.canvas.badge((x + 12, top + 34, x + width - 12, top + 52), SUPPORT[key],
-                              t.AMBER if key == "BTCXAU" else t.GREEN, 8.5)
+            off = key == "BTCXAU" and not self.btcxau_on()
+            self.canvas.badge((x + 12, top + 34, x + width - 12, top + 52),
+                              SUPPORT[key] if off or key != "BTCXAU" else "AUTOMATED",
+                              t.AMBER if off else t.GREEN, 8.5)
             self._place_page(self.symbol_entries[key], x + 12, top + 60, width - 24)
             half = (width - 30) / 2
             self.validate_buttons[key].draw((x + 10, bottom - 56, x + width - 10, bottom - 33))
@@ -491,7 +495,7 @@ class PagesMixin:
 
         self._region("marks", tuple((k, running[k]) for k in differ), marks)
         _, balance, floating, equity, *_ = self._account_view()
-        self._region("overview", (balance, floating, equity, differ, unsaved, bool(running)),
+        self._region("overview", (balance, floating, equity, differ, unsaved, bool(running), self.lot_cap_line()),
                      lambda tag: self._draw_overview(tag, balance, floating, equity, differ, unsaved, bool(running)))
 
     def _draw_overview(self, tag, balance, floating, equity, differ, unsaved, running):
@@ -524,7 +528,7 @@ class PagesMixin:
                   else "#2D3B6B", 2, lit=i < len(on), tags=tag)
         y = y0 + 92
         account_off = not any(n in on for _, n in PROTECTIONS[:4])
-        lines = []
+        lines = [(self.lot_cap_line(), t.CYAN)]
         if account_off:
             lines.append(("⚠ No account loss protection is switched on.", t.RED))
         lines.append((f"On ({len(on)}): {', '.join(on) or 'none'}", t.GREEN))
@@ -538,6 +542,27 @@ class PagesMixin:
             if y > y1 - 16:
                 break
             y += self._wrap(x0 + 12, y, x1 - x0 - 24, text, 9, color, tags=tag) + 2
+
+    def btcxau_on(self) -> bool:
+        return self.controller.store.get("BTCXAU_TRADING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+
+    def lot_cap_line(self) -> str:
+        """Only what the engine says it enforced; the saved setting alone is not reported as active."""
+        setting = self.risk_vars["ENFORCE_HIGH_RISK_LOT_CAP"].get().strip().lower() == "true"
+        try:
+            last = json.loads((self.controller.store.data_dir / "lot_cap_status.json").read_text(encoding="utf-8"))
+            when = time.strftime("%d %b %H:%M", time.localtime(float(last["at"])))
+            money = lambda v: "—" if v is None else f"{float(v):,.2f}"
+            used = "unknown" if last.get("used") is None else f"{last['used']:.2f}"
+            text = (f"Lot cap last enforced {when}: {last['allowed']:.2f} of {last['requested']:.2f} lots allowed, "
+                    f"{used}/{last['limit']:.2f} committed before "
+                    f"({'with' if last.get('includes_pending') else 'without'} pending). Balance "
+                    f"{money(last.get('balance'))} {last.get('currency') or ''}, credit {money(last.get('credit'))} "
+                    "(not counted).")
+            return f"{text} {last.get('reason') or ''}".strip()
+        except (OSError, ValueError, KeyError, TypeError):
+            return ("Lot cap is switched on; the engine has not checked an order yet." if setting else
+                    "Lot cap is off.")
 
     def _save_current(self):
         self.save(self.symbol_vars if self.current_page == "Symbol Mapping" else self.risk_vars)

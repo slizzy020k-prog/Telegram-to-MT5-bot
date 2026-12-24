@@ -152,7 +152,7 @@ def scale_lifecycle_policy(policy: LifecyclePolicy, scale: float) -> LifecyclePo
         return policy
     return replace(
         policy,
-        r_lock_min_r_dollars=round(policy.r_lock_min_r_dollars * scale, 4),
+        r_lock_min_r_dollars=round(policy.r_lock_min_r_dollars * scale, 8),
     )
 
 

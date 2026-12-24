@@ -378,6 +378,18 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 * **Updates:** checks published GitHub releases only; nothing is downloaded or installed automatically.
 * **Health:** System Logs has a Health view. Telegram latency is not measured.
 
+### BTCXAU
+* Off by default: every BTCXAU message is ignored until `.env` has `BTCXAU_TRADING_ENABLED=true`. Verify on a demo account first.
+* Accepts `BTCXAU`, `BTC/XAU`, `BTC XAU` and your `BTCXAU_SYMBOL`. Pip 0.0001, five decimals, prices from 1 to below 100.
+* A follow-up message must name BTCXAU; one with only a small price is ignored.
+
+### Lot cap
+* With the high-risk cap on, open and pending lots together stay inside the cap, on every order path, US30 included (its own ten-times pool; its buy and sell stops count once). Set `LOT_CAP_INCLUDE_PENDING=false` for the earlier open-positions-only rule.
+* Broker credit is not counted. With the cap or auto-sizing on, an unknown or zero balance blocks new orders.
+
+### /prices
+* Send `/prices` (or `price`) to Telegram Saved Messages for bid, ask, spread, M5 ATR and quote time of all four instruments. Read-only.
+
 ### Reliability
 * **Audit trail:** while the engine runs (dashboard or `python main.py`), signals, broker requests and answers, closed trades and the engine's own decision messages are saved in `audit.db` in the data folder. Export it from System Logs. It never delays or stops trading; if it cannot be written, trading continues.
 * **Connection watch:** losses and recoveries of Telegram and MT5 are logged and shown in a banner. Nothing is restarted or unpaused for you. MT5 market data retries after 5 s, doubling to 60 s.

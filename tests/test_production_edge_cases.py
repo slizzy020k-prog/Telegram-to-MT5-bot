@@ -570,6 +570,7 @@ def test_get_position_close_info_dry_run():
 @pytest.mark.asyncio
 async def test_professional_risk_guide_thresholds_and_hard_cap(tmp_path, monkeypatch):
     """Verify exact professional risk guide table, threshold crossing alerts, and active-only High Risk hard lot cap."""
+    monkeypatch.setattr("config.LOT_CAP_INCLUDE_PENDING", False)  # earlier active-only policy
     from mt5_executor import calculate_risk_guide_thresholds
     from tests.test_copier_scenarios import MockTelethonEvent
 
