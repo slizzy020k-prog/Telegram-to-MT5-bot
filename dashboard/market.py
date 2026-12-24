@@ -97,6 +97,10 @@ class Position:
     layer: str = ""
     targets: Tuple[float, ...] = ()
     breakeven: Optional[float] = None
+    initial_sl: Optional[float] = None
+    peak: Optional[float] = None
+    trail_stop: Optional[float] = None
+    opened: Optional[float] = None  # broker server time, like the chart bars
 
 
 @dataclass(frozen=True)
@@ -131,6 +135,7 @@ class MarketSnapshot:
     created: float = 0.0
     refresh_ms: int = 500
     simulated: bool = False
+    server_offset: int = 0  # broker server clock minus UTC, seconds
 
     def quote(self, key: str) -> Quote:
         return next(q for q in self.quotes if q.key == key)
@@ -336,6 +341,13 @@ class Mt5Source:
         return (round(sum(getattr(d, "commission", 0.0) + getattr(d, "fee", 0.0) for d in deals), 2),
                 round(sum(getattr(d, "swap", 0.0) for d in deals), 2))
 
+    def policies(self, symbol: str) -> Optional[tuple]:
+        """The engine's own effective (dynamic risk, lifecycle) settings for a symbol."""
+        executor = self._gateway.executor if self.connected and self._gateway else None
+        if executor is None or not hasattr(executor, "_get_dynamic_risk_policy"):
+            return None
+        return executor._get_dynamic_risk_policy(symbol), executor._get_lifecycle_policy(symbol)
+
     def discover(self, key: str) -> List[str]:
         """Broker symbol names that look like this instrument."""
         if not self.connected:
@@ -404,8 +416,14 @@ class Mt5Source:
             account=self._account if feed_ok else None,
             chart_key=chart_key, timeframe=timeframe,
             candles=tuple(self._candles.get((chart_key, timeframe), ())),
-            equity_history=tuple(self._history), created=time.time(),
+            equity_history=tuple(self._history), created=time.time(), server_offset=self._server_offset(),
         )
+
+    def _server_offset(self) -> int:
+        try:
+            return int(self._gateway.executor.get_server_time_offset_seconds())
+        except Exception:  # not available: markers are then placed on UTC
+            return 0
 
     def _aged(self, quote: Quote, feed_ok: bool) -> Quote:
         if quote.status in (UNAVAILABLE, OFFLINE, CLOSED):
@@ -537,16 +555,19 @@ class Mt5Source:
             targets = tuple(float(v) for v in (record.get("tp_levels") or {}).values() if v)
             for name, layer in (record.get("layers") or {}).items():
                 if isinstance(layer, dict) and layer.get("ticket"):
-                    layers[int(layer["ticket"])] = (name, targets, layer.get("be_sl"))
+                    layers[int(layer["ticket"])] = (name, targets, layer.get("be_sl"), layer)
         keys = {q.symbol: q.key for q in self._quotes.values() if q.symbol}
         result = []
         for p in raw:
-            name, targets, breakeven = layers.get(int(p.ticket), ("", (), None))
+            name, targets, breakeven, saved = layers.get(int(p.ticket), ("", (), None, {}))
             result.append(Position(
                 int(p.ticket), keys.get(p.symbol, ""), str(p.symbol), "BUY" if p.type == 0 else "SELL",
                 float(p.volume), float(p.price_open), float(p.sl) or None, float(p.tp) or None,
                 float(p.profit) + float(getattr(p, "swap", 0.0)), p.magic == magic, name, targets,
                 float(breakeven) if breakeven else None,
+                *(float(saved[k]) if saved.get(k) else None
+                  for k in ("initial_sl", "mfe_peak_price", "dynamic_atr_trail_sl")),
+                float(getattr(p, "time", 0)) or None,
             ))
         return tuple(result)
 
@@ -610,6 +631,7 @@ class SimSource:
             (900001 + i, round(xau - offset, 2), layer)
             for i, (offset, layer) in enumerate(((3.9, "L1"), (4.6, "L2"), (3.2, "L3")))
         )
+        self._demo_opened = int(time.time()) - 5400
 
     def connect(self) -> None:
         pass
@@ -625,6 +647,9 @@ class SimSource:
 
     def deal_costs(self, tickets) -> Optional[Tuple[float, float]]:
         return (0.0, 0.0)
+
+    def policies(self, symbol: str) -> Optional[tuple]:
+        return None
 
     def _walk(self, end: float, step: float, count: int) -> List[float]:
         values = [end]
@@ -680,8 +705,9 @@ class SimSource:
             Position(ticket, "XAUUSD", "XAUUSD", "BUY", 0.01, entry, round(self._demo[0][1] - 3.5, 2),
                      round(self._demo[0][1] + 7.5, 2), round(xau - entry, 2), True, layer,
                      (round(self._demo[0][1] + 7.5, 2), round(self._demo[0][1] + 11.5, 2)),
-                     round(entry + 0.5, 2))
-            for ticket, entry, layer in self._demo
+                     round(entry + 0.5, 2), round(self._demo[0][1] - 5.0, 2), round(self._demo[0][1] + 5.0, 2),
+                     round(self._demo[0][1] - 1.5, 2), self._demo_opened + index * 600)
+            for index, (ticket, entry, layer) in enumerate(self._demo)
         )
         return MarketSnapshot(
             link=SIMULATED, detail="Simulated prices. Not broker data.", quotes=tuple(quotes),

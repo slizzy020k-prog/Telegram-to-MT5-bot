@@ -13,17 +13,18 @@ from typing import Callable, Optional
 import customtkinter as ctk
 
 from dashboard import __version__, market as md, models as m, theme as t
-from dashboard.chart import Chart, price_text
+from dashboard.chart import OVERLAYS, Chart, price_text
 from dashboard.controller import CopierController
 from dashboard.diagnostics import classify
 from dashboard.neon import (NeonButton, Surface, TextHandle, backdrop, bar_image, brand_image, gauge_image,
                             mix)
 from dashboard.analytics_page import AnalyticsPage
+from dashboard.intelligence_page import IntelligencePage
 from dashboard.pages import PagesMixin
 
 NAV = (("TRADING", ("Dashboard", "Market Watch")),
        ("ANALYTICS", ("Performance Analytics",)),
-       ("INTELLIGENCE", ("Channels & Groups",)),
+       ("INTELLIGENCE", ("Trade Intelligence", "Channels & Groups")),
        ("CONFIGURATION", ("Symbol Mapping", "Risk Settings", "Connection & Setup")),
        ("SYSTEM", ("System Logs",)))
 PAGES = tuple(name for _, names in NAV for name in names)
@@ -144,7 +145,7 @@ class LogConsole(ctk.CTkFrame):
         self.redraw()
 
 
-class DashboardApp(AnalyticsPage, PagesMixin, ctk.CTk):
+class DashboardApp(IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
     def __init__(self, controller: CopierController, confirm: Optional[Callable[[str, str], bool]] = None,
                  poll_ms: int = 250):
         ctk.set_appearance_mode("dark")
@@ -215,6 +216,11 @@ class DashboardApp(AnalyticsPage, PagesMixin, ctk.CTk):
         self.auto_button = NeonButton(c, "Auto", self.chart.toggle_auto, size=10)
         self.full_button = NeonButton(c, "Full screen", self.toggle_fullscreen, t.VIOLET, 10)
         self.fullscreen = False
+        self.overlay_var = ctk.StringVar(value="Overlays")
+        self.overlay_menu = ctk.CTkOptionMenu(self, values=["—"], command=self.toggle_overlay,
+                                              variable=self.overlay_var, fg_color=t.WELL, bg_color=t.PANEL,
+                                              button_color=t.BORDER, dynamic_resizing=False, width=104, height=24)
+        self._overlay_values()
         self.bind("<Escape>", lambda _e: self.fullscreen and self.toggle_fullscreen())
         self._buttons = [*self.nav.values(), self.status_button, self.mt5_button, self.quick_button,
                          self.simulate_button, self.stop_button, self.pause_button,
@@ -234,6 +240,7 @@ class DashboardApp(AnalyticsPage, PagesMixin, ctk.CTk):
         self.log_view = LogConsole(self, searchable=True, actions=(self.export_logs, self.open_log_folder))
         self._build_pages()
         self._build_analytics()
+        self._build_intelligence()
 
     def _place(self, widget, x, y, w, h):
         widget.configure(width=max(20, int(w)), height=max(20, int(h)))
@@ -274,7 +281,8 @@ class DashboardApp(AnalyticsPage, PagesMixin, ctk.CTk):
          "Channels & Groups": self._layout_channels, "Symbol Mapping": self._layout_symbols,
          "Risk Settings": self._layout_risk, "System Logs": self._layout_logs,
          "Connection & Setup": self._layout_setup,
-         "Performance Analytics": self._layout_analytics}[self.current_page](202, 70, W - 12, H - 12)
+         "Performance Analytics": self._layout_analytics,
+         "Trade Intelligence": self._layout_intelligence}[self.current_page](202, 70, W - 12, H - 12)
         self.paint()
 
     def _draw_chrome(self, W, H):
@@ -389,11 +397,28 @@ class DashboardApp(AnalyticsPage, PagesMixin, ctk.CTk):
                 x, y = chart[0] + 10, y + 30
             button.draw((x, y, x + w, y + 24))
             x += w + 4
+        if x + 104 > chart[2] - 8:
+            x, y = chart[0] + 10, y + 30
+        self._place(self.overlay_menu, x, y, 104, 24)
         # A flat, dark plot area keeps reflections from competing with the candles.
         c.well((chart[0] + 7, y + 30, chart[2] - 6, chart[3] - 6), t.CYAN, 8)
         self._chart_box = (chart[0] + 14, y + 36, chart[2] - 10, chart[3] - 10)
 
     # -- actions --------------------------------------------------------------
+    def _overlay_values(self) -> None:
+        self.overlay_menu.configure(values=[f"{'✓' if n in self.chart.overlays else '   '} {n}" for n in OVERLAYS])
+
+    def toggle_overlay(self, choice: str) -> None:
+        self.chart.overlays ^= {choice.lstrip("✓ ")}
+        self.overlay_var.set("Overlays")
+        self._overlay_values()
+        self.update_chart_history()
+        self.chart.redraw()
+
+    def update_chart_history(self) -> None:
+        """Markers and accepted stop moves for the charted instrument, in broker server time."""
+        self.chart.markers, self.chart.stop_lines = self.controller.chart_history(self.chart.overlays)
+
     def toggle_group(self, group: str) -> None:
         self.collapsed ^= {group}
         self.layout()
@@ -617,7 +642,8 @@ class DashboardApp(AnalyticsPage, PagesMixin, ctk.CTk):
         painter = {"Channels & Groups": self._paint_channels, "Symbol Mapping": self._paint_symbols,
                    "Risk Settings": self._paint_risk, "System Logs": self._paint_logs,
                    "Connection & Setup": self._paint_setup,
-                   "Performance Analytics": self._paint_analytics}.get(self.current_page)
+                   "Performance Analytics": self._paint_analytics,
+                   "Trade Intelligence": self._paint_intelligence}.get(self.current_page)
         if painter:
             painter()
 
@@ -943,6 +969,7 @@ class DashboardApp(AnalyticsPage, PagesMixin, ctk.CTk):
             self._region("stats", (quote, key, market.link, market.detail),
                          lambda tag: self._paint_stats(tag, quote))
         if market.chart_key == key and market.timeframe == timeframe:
+            self.update_chart_history()
             self.chart.show(self._chart_box, market)
         if self.fullscreen:
             return

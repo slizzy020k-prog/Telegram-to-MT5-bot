@@ -10,12 +10,14 @@ import logging
 import queue
 import sys
 import threading
+import json
 import time
 from typing import Any, Callable, Dict, Optional
 
 import audit
 import entry_gate
-from dashboard import analytics, market as md, models as m
+from dashboard import analytics, intelligence, market as md, models as m
+from dashboard import health
 from dashboard.health import ConnectionMonitor
 from dashboard.live_backend import LiveBackend
 from dashboard.channels import ChannelStats, channel_stats
@@ -37,7 +39,12 @@ class CopierController:
         self._stats: tuple = (0.0, {})
         self._trades: tuple = (None, None)  # (file stamp, trades)
         self.trades_version = 0
+        self._records: tuple = (None, {})
+        self._audit: tuple = (0.0, [])
+        self._policies: dict = {}
+        self._atr: dict = {}  # ticket -> [(time, atr, stop)] observed while running
         self.monitor = ConnectionMonitor(self._link_event)
+        self._sim_started = time.time()
         self.logs = LogBridge()
         self.events: "queue.Queue[tuple]" = queue.Queue()
         self._live = live_backend or LiveBackend(self.store, self.logs)
@@ -90,6 +97,93 @@ class CopierController:
                     rows.append((trade.closed, round(total, 2), round(total + (trade.pnl % 3) - 1.5, 2)))
             return rows
         return analytics.equity_observations(self.store.data_dir / "equity_history.jsonl", account, span)
+
+    def signal_records(self) -> dict:
+        """The engine's saved signals. A half-written or unreadable file keeps the last good copy."""
+        if self.simulation:
+            market = self.get_market_snapshot()
+            return intelligence.records_from_positions(market.positions or (), self._sim_started)
+        path = health.state_path(self.store)
+        try:
+            info = path.stat()
+            stamp = (info.st_mtime_ns, info.st_size)
+            if stamp != self._records[0]:
+                loaded = json.loads(path.read_text(encoding="utf-8") or "{}")
+                self._records = (stamp, loaded if isinstance(loaded, dict) else {})
+        except FileNotFoundError:
+            self._records = (None, {})
+        except (OSError, ValueError):
+            pass
+        return self._records[1]
+
+    def signal_views(self) -> list:
+        market = self.get_market_snapshot()
+        views = intelligence.build(self.signal_records(), market.positions or (), market.quotes)
+        now = time.time()
+        for view in views:
+            for layer in view.open_layers:
+                samples = self._atr.setdefault(layer.ticket, [])
+                if not samples or (layer.atr, layer.sl) != samples[-1][1:]:
+                    samples.append((now, layer.atr, layer.sl))
+                    del samples[:-500]
+        return views
+
+    def atr_history(self, ticket) -> list:
+        return self._atr.get(ticket, [])
+
+    def policies(self, symbol: str):
+        """The engine's effective risk settings for a symbol; None until it can be asked."""
+        if self.simulation:
+            return intelligence.default_policies()
+        at, value = self._policies.get(symbol, (0.0, None))
+        if time.time() - at > 10:
+            self._policies[symbol] = (time.time(), value)
+
+            def done(result, error, symbol=symbol) -> None:
+                if result and not error:
+                    self._policies[symbol] = (time.time(), intelligence.Policies(*result))
+
+            self.market.ask(lambda source: source.policies(symbol), done)
+        return value
+
+    def audit_events(self) -> list:
+        if self.simulation:
+            positions = [p for p in self.get_market_snapshot().positions or ()]
+            rows = [(self._sim_started - 6, "signal_received", None, "BUY XAUUSD parsed (simulated)", {})]
+            for i, p in enumerate(positions):
+                at = self._sim_started - 4 + i
+                rows.append((at, "order_request", p.ticket, "open", {"volume": p.volume, "sl": p.initial_sl}))
+                rows.append((at + .5, "broker_response", p.ticket, "Simulated: accepted", {"price": p.entry, "retcode": 10009}))
+            return [{"at": at, "kind": kind, "signal": "1001", "chat": "SIM-1", "ticket": ticket, "reason": reason,
+                     "data": data} for at, kind, ticket, reason, data in rows]
+        at, rows = self._audit
+        if time.time() - at > 3:
+            rows = audit.query(self.store.data_dir / "audit.db", since=time.time() - 30 * 86400, limit=5000)
+            self._audit = (time.time(), rows)
+        return rows
+
+    def chart_history(self, overlays) -> tuple:
+        """(markers, stop lines) for the charted instrument, in broker server time."""
+        market = self.get_market_snapshot()
+        key, offset = market.chart_key, market.server_offset
+        positions = [p for p in market.positions or () if p.key == key]
+        markers, lines = [], []
+        if "Open/close markers" in overlays:
+            markers = [(p.opened, p.entry, "open", p.side == "BUY") for p in positions if p.opened]
+            for trade in (self.trades() or [])[-200:]:
+                if not trade.symbol.upper().startswith(key) or trade.dry_run:
+                    continue
+                if trade.opened and trade.entry:
+                    markers.append((trade.opened + offset, trade.entry, "open", trade.side == "BUY"))
+                if trade.exit:
+                    markers.append((trade.closed + offset, trade.exit, "close", trade.side == "BUY"))
+        if "Stop history" in overlays:
+            if self.simulation:
+                lines = [[(p.opened, p.initial_sl), (p.opened + 1800, p.sl)] for p in positions if p.opened]
+            else:
+                history = intelligence.stop_history(self.audit_events())
+                lines = [[(at + offset, sl) for at, sl in history.get(p.ticket, [])] for p in positions]
+        return markers, [line for line in lines if line]
 
     def trade_costs(self, key: str, tickets) -> None:
         """Commission and swap from the broker's deals, when MT5 is connected."""
