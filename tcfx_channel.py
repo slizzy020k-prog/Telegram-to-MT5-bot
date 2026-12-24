@@ -54,6 +54,18 @@ def active() -> bool:
     return is_channel(entry_gate.source_chat())
 
 
+def is_provider(name: str) -> bool:
+    """Strategy Lab signal files name their provider: this channel's name or ID."""
+    text = str(name or "").strip()
+    return "TRADING CENTRAL" in text.upper() or (bool(text) and is_channel(text))
+
+
+def use_low_lot(text: str) -> None:
+    """Apply the configured low-lot reduction, if any, for a message being acted on."""
+    multiplier = getattr(config, "TCFX_LOW_LOT_MULTIPLIER", None)
+    lot_multiplier.set(float(multiplier) if multiplier and _LOW_LOT.search(_normalise(text)) else 1.0)
+
+
 def _normalise(text: str) -> str:
     text = unicodedata.normalize("NFKC", text or "").upper()
     text = re.sub(r"[\u2010-\u2015\u2212]", "-", text)
@@ -118,13 +130,15 @@ def read_signal(text: str) -> Optional[Dict[str, Any]]:
     return signal
 
 
-def parse(text: str, **options: Any) -> Any:
+def parse(text: str, remember: bool = True, **options: Any) -> Any:
     """This channel's replacement for `parser.parse_message`.
 
     Entry messages are rebuilt in the parser's plain form; anything else keeps its usual meaning,
-    except that it can never open a trade.
+    except that it can never open a trade. `remember=False` leaves the dashboard status untouched.
     """
     import parser
+
+    note = record if remember else (lambda **_: None)
 
     lot_multiplier.set(1.0)
     signal = read_signal(text)
@@ -135,7 +149,7 @@ def parse(text: str, **options: Any) -> Any:
         return parsed
     if signal["error"]:
         log.warning(f"[{NAME}] Signal not used: {signal['error']}.")
-        record(parsed=_summary(signal), decision="Rejected", reason=signal["error"])
+        note(parsed=_summary(signal), decision="Rejected", reason=signal["error"])
         return None
 
     side, symbol, targets = signal["side"], signal["symbol"], signal["targets"]
@@ -148,7 +162,7 @@ def parse(text: str, **options: Any) -> Any:
     plain = {**options, "live_price": None, "validate_sanity": False, "log_output": False}
     parsed = parser.parse_message("\n".join(lines), **plain)
     if parsed is None:
-        record(parsed=_summary(signal), decision="Rejected", reason="the parser could not read the prices")
+        note(parsed=_summary(signal), decision="Rejected", reason="the parser could not read the prices")
         return None
     parsed = parser.finalize_signal_sanity(parsed, live_price=reference, log_output=False)
 
@@ -170,12 +184,10 @@ def parse(text: str, **options: Any) -> Any:
         parsed.update(is_zone=False, single_price=signal["use_entry"], entry_tiers=None, zone_tiers=None)
 
     if signal["low_lot"]:
-        multiplier = getattr(config, "TCFX_LOW_LOT_MULTIPLIER", None)
-        if multiplier:
-            lot_multiplier.set(float(multiplier))
-        else:
-            log.info(f"[{NAME}] Low lot size requested; no reduction is configured, so the normal size is used.")
-    record(parsed=_summary(signal), low_lot=signal["low_lot"], decision="Parsed", reason="")
+        use_low_lot(text)
+        if not getattr(config, "TCFX_LOW_LOT_MULTIPLIER", None):
+            log.info(f"[{NAME}] Low lot size requested; automatic lot sizing and the lot cap decide the size.")
+    note(parsed=_summary(signal), low_lot=signal["low_lot"], decision="Parsed", reason="")
     return parsed
 
 

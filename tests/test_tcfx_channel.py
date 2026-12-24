@@ -3,7 +3,9 @@
 import pytest
 
 import config
+import entry_gate
 import main
+import mt5_executor
 import tcfx_channel
 from tests.test_instrument_matrix import rig  # noqa: F401  (fixture)
 
@@ -32,8 +34,12 @@ def shipped_policy(monkeypatch, tmp_path):
                         lambda folder=None: real(folder) if folder else tmp_path / tcfx_channel.STATUS_FILE)
     # Older tests switch channel breakeven on for the whole run; the shipped setting is off.
     monkeypatch.setattr(config, "CHANNEL_BREAKEVEN_ENABLED", False)
-    # Keeps the provider's own stop and target, so the stated levels can be checked.
-    monkeypatch.setattr(config, "DYNAMIC_SLTP_MODE", "FALLBACK_ONLY")
+    # The shipped mode for other channels; this channel must keep its own levels anyway.
+    monkeypatch.setattr(config, "DYNAMIC_SLTP_MODE", "ADAPTIVE")
+    # Some older tests switch these off for the rest of the run; the shipped setting is on.
+    for module in (config, mt5_executor, main):
+        for name in ("STAGED_MARKET_ENTRY", "SINGLE_PRICE_CONSOLIDATE_ORDERS"):
+            monkeypatch.setattr(module, name, True, raising=False)
 
 
 def orders(rig, symbol):
@@ -177,3 +183,119 @@ def test_dashboard_shows_the_channel_rules_and_last_decision(tmp_path):
     lines = PagesMixin.tcfx_lines(screen)
     assert tcfx_channel.NAME in lines[0] and "limit orders only" in lines[0]
     assert "Order placed" in lines[3] and "layers 1" in lines[3]
+
+
+@pytest.mark.asyncio
+async def test_other_channels_keep_the_configured_stop_mode(rig):
+    rig.broker.price("XAUUSD.s", 3680)
+    text = "Sell Limit XAUUSD @ 3700\nTP1 3600\nSL 3710"
+    await rig.send(500, text)  # the ordinary test channel
+    await rig.send(501, text.replace("3700", "3701").replace("3710", "3711"), chat=CHAT)
+    stops = {o.price_open > 3700.9: o.sl for o in orders(rig, "XAUUSD.s")}
+    assert stops[True] == 3711  # this channel: exactly as stated
+    assert stops[False] != 3710  # ADAPTIVE still scales the other channel
+
+
+@pytest.mark.parametrize("chat", [-2439412709, -1002439412709, "-2439412709", "-1002439412709"])
+def test_both_forms_of_the_channel_id_are_recognised(chat):
+    assert tcfx_channel.is_channel(chat)
+
+
+USER_CAP_SETTINGS = ("ENFORCE_HIGH_RISK_LOT_CAP", "AUTO_ADJUST_LOTS_TO_BALANCE", "LOT_CAP_INCLUDE_PENDING",
+                     "CAP_TRADES_TO_LOT_CAP", "STAGED_MARKET_ENTRY", "SINGLE_PRICE_CONSOLIDATE_ORDERS")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("multiplier", [None, 0.5])
+@pytest.mark.parametrize("text", [GOLD_SELL, RANGES[1][0], "USE LOW LOTSIZE\n" + RANGES[1][0]])
+async def test_automatic_lot_sizing_and_the_cap_decide_every_size(rig, monkeypatch, text, multiplier):
+    for name in USER_CAP_SETTINGS:
+        monkeypatch.setattr(config, name, True)
+    monkeypatch.setattr(config, "BASE_LAYER_LOTS", [5.0, 5.0, 5.0, 5.0])  # ignored by automatic sizing
+    monkeypatch.setattr(config, "TCFX_LOW_LOT_MULTIPLIER", multiplier)
+    rig.broker.balance = 1000.0
+    rig.broker.price("XAUUSD.s", 3680)
+    cap = rig.ex.get_risk_exposure_status()["high_risk_lots"]
+    total = lambda: round(sum(o.volume_current for o in orders(rig, "XAUUSD.s")), 2)
+    for msg_id in range(500, 540):  # keep signalling until nothing more fits
+        await rig.send(msg_id, text.replace("3700", str(3700 + msg_id - 500)).replace("3710", "3790"), chat=CHAT)
+        assert total() <= cap + 1e-9
+    assert 0 < total() and max(o.volume_current for o in orders(rig, "XAUUSD.s")) < 5.0
+
+
+async def cancel_then_reactivate(rig, text, chat):
+    await rig.send(500, text, chat=chat)
+    await rig.send(501, "cancel pending", chat=chat, reply_to=500)
+    assert not orders(rig, "XAUUSD.s")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat", [CHAT, -1001234567890])
+async def test_reactivating_a_single_price_signal_places_one_order(rig, chat):
+    rig.broker.price("XAUUSD.s", 3680)
+    await cancel_then_reactivate(rig, "Sell Limit XAUUSD @ 3700\nTP1 3600\nSL 3710", chat)
+    await rig.send(502, "Active", chat=chat, reply_to=500)
+    assert len(orders(rig, "XAUUSD.s")) == 1 and not rig.positions("XAUUSD.s")
+    await rig.send(503, "Active", chat=chat, reply_to=500)  # already live: nothing is added
+    assert len(orders(rig, "XAUUSD.s")) == 1
+
+
+@pytest.mark.asyncio
+async def test_reactivating_a_market_signal_opens_one_position(rig, monkeypatch):
+    monkeypatch.setattr(main, "STAGED_MARKET_ENTRY", True)
+    rig.broker.price("XAUUSD.s", 3600)
+    await rig.send(500, "BUY XAUUSD NOW\nSL 3590\nTP1 3620")
+    assert len(rig.positions("XAUUSD.s")) == 1
+    main.state_mgr.update_signal(500, {"status": "CANCELLED", "market_tickets": [], "pending_tickets": [],
+                                       "layers": {}}, chat_id=-1001234567890)
+    before = len(rig.broker.entries())
+    await rig.send(502, "Active", reply_to=500)
+    assert len(rig.broker.entries()) == before + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", ["paused", "disabled"])
+async def test_reactivation_respects_pause_and_channel_switch(rig, switch):
+    rig.broker.price("XAUUSD.s", 3680)
+    await cancel_then_reactivate(rig, GOLD_SELL, CHAT)
+    if switch == "paused":
+        entry_gate.set_paused(True)
+    else:
+        entry_gate.set_disabled_chats([CHAT])
+    try:
+        await rig.send(502, "Active", chat=CHAT, reply_to=500)
+    finally:
+        entry_gate.set_disabled_chats([])
+        entry_gate.set_paused(False)
+    assert not orders(rig, "XAUUSD.s") and not rig.positions("XAUUSD.s")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["CLOSED", "INVALIDATED_TP1"])
+async def test_a_completed_signal_is_not_reopened(rig, status):
+    rig.broker.price("XAUUSD.s", 3680)
+    await cancel_then_reactivate(rig, GOLD_SELL, CHAT)
+    main.state_mgr.update_signal(500, {"status": status}, chat_id=CHAT)
+    await rig.send(502, "Active", chat=CHAT, reply_to=500)
+    assert not orders(rig, "XAUUSD.s") and not rig.positions("XAUUSD.s")
+
+
+@pytest.mark.parametrize("text, symbol, side, entry, sl, targets, market", FIVE)
+def test_strategy_lab_reads_and_places_this_channels_signals(text, symbol, side, entry, sl, targets, market):
+    from dashboard import strategy as lab
+
+    steps = [lab.Step(t, market, market, market, market, 0.2) for t in (1000.0, 1010.0, 1020.0)]
+    rows = [{"time": 1000.0, "text": text, "provider": tcfx_channel.NAME}]
+    (signal,), notes = lab.replay(steps, rows, lab.test_settings({"DYNAMIC_SLTP_MODE": "ADAPTIVE"}), lab.Costs())
+    (layer,) = signal.layers
+    assert (signal.side, layer.kind, layer.price, layer.initial_sl) == (side, "limit", entry, sl)
+    assert abs(layer.tp - targets[0]) <= (50 if symbol == "BTCUSD" else 0.5)
+
+
+def test_strategy_lab_skips_a_missed_entry():
+    from dashboard import strategy as lab
+
+    steps = [lab.Step(t, 3610.0, 3610.0, 3610.0, 3610.0, 0.2) for t in (1000.0, 1010.0)]
+    rows = [{"time": 1000.0, "text": GOLD_BUY, "provider": "Trading Central FX"}]
+    signals, notes = lab.replay(steps, rows, lab.test_settings({}), lab.Costs())
+    assert not signals and any("already past" in n for n in notes)
