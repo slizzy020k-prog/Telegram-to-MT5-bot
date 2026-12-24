@@ -6,3 +6,4 @@ pytest-asyncio>=0.23.0
 customtkinter>=5.2
 pillow>=10.0
 tzdata>=2024.1
+pystray>=0.19; sys_platform == "win32"

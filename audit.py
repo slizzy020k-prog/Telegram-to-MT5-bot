@@ -67,6 +67,10 @@ def record(kind: str, *, signal: Any = None, chat: Any = None, ticket: Any = Non
         dropped += 1
 
 
+def pending() -> int:
+    return _queue.qsize()
+
+
 def flush(timeout: float = 3.0) -> bool:
     deadline = time.monotonic() + timeout
     while _queue.unfinished_tasks:
@@ -157,7 +161,8 @@ def broker_response(request: Dict[str, Any], result: Any) -> None:
                ticket=request.get("position") or request.get("order") or getattr(result, "order", None),
                symbol=request.get("symbol"), reason=str(getattr(result, "comment", "no response from broker")),
                retcode=getattr(result, "retcode", None), order=getattr(result, "order", None),
-               price=getattr(result, "price", None))
+               price=getattr(result, "price", None),
+               opening=request.get("action") == 1 and not request.get("position"))
     except Exception:
         pass
 

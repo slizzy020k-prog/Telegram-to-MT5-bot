@@ -19,7 +19,7 @@ import customtkinter as ctk
 from PIL import Image, ImageDraw
 
 import audit
-from dashboard import diagnostics as diag, health, market as md, models as m, theme as t
+from dashboard import diagnostics as diag, health, market as md, models as m, sysmon, theme as t
 from dashboard.chart import price_text
 from dashboard.neon import NeonButton, mix
 from dashboard.settings_store import FIELDS, RISK_FIELDS, SYMBOL_FIELDS
@@ -118,7 +118,9 @@ class PagesMixin:
         self.hint = HINTS["lots"]
         self.save_button = self._page_button("Save changes", self._save_current, t.GREEN, 12)
         self.reload_button = self._page_button("Reload saved values", self._reload_current, t.CYAN, 11)
-        self.audit_button = self._page_button("Export audit trail", self.export_audit, t.VIOLET)
+        self.audit_button = self._page_button("Export audit", self.export_audit, t.VIOLET)
+        self.health_button = self._page_button("Health", self.toggle_health, t.GREEN)
+        self.health_view, self._cpu = False, sysmon.CpuMeter()
 
         self.symbol_entries = {k: self._entry(self.symbol_vars[s]) for k, s in SYMBOL_KEYS.items()}
         self.validate_buttons = {k: self._page_button("Validate Mapping", lambda k=k: self.validate_mapping(k))
@@ -576,8 +578,11 @@ class PagesMixin:
         c.panel((x0, y0 + 64, x1 - side - 10, y1), t.VIOLET)
         self._place(self.log_view, x0 + 8, y0 + 72, x1 - side - 26 - x0, y1 - y0 - 80)
         self._diag_box = (x1 - side, y0 + 64, x1, y1)
-        self._box(self._diag_box, "DIAGNOSTICS", t.CYAN)
-        self.audit_button.draw((x1 - side + 10, y1 - 32, x1 - 10, y1 - 8))
+        self._box(self._diag_box, "HEALTH" if self.health_view else "DIAGNOSTICS", t.CYAN)
+        half = x1 - side / 2
+        self.health_button.text = "Diagnostics" if self.health_view else "Health"
+        self.health_button.draw((x1 - side + 10, y1 - 32, half - 3, y1 - 8))
+        self.audit_button.draw((half + 3, y1 - 32, x1 - 10, y1 - 8))
 
     def _paint_logs(self):
         entries = self.log_view.entries
@@ -605,6 +610,10 @@ class PagesMixin:
                 ("Link failures", str(len(self.controller.monitor.failures))),
                 ("Configuration", "Valid" if not problems else f"{len(problems)} issue(s)"))
 
+        if self.health_view:
+            self._paint_health()
+            return
+
         def draw(tag):
             x0, y0, x1, y1 = self._diag_box
             for i, (label, value) in enumerate(rows):
@@ -618,6 +627,42 @@ class PagesMixin:
                 y += self._wrap(x0 + 14, y, x1 - x0 - 28, entry[3][:80], 9, t.MUTED, tags=tag) + 6
 
         self._region("diagnostics", (rows, tuple(errors)), draw)
+
+    def toggle_health(self):
+        self.health_view = not self.health_view
+        self.layout()
+
+    def health_rows(self) -> list:
+        cpu = self._cpu.sample()
+        own, used, total = sysmon.memory()
+        market, monitor = self.market, self.controller.monitor
+        processing, execution = sysmon.durations(self.controller.audit_events())
+        number = lambda v, fmt: "Not measured" if v is None else fmt.format(v)
+        clock = lambda v: "—" if not v else time.strftime("%H:%M:%S", time.localtime(v))
+        failures = monitor.failures
+        return [("App CPU", number(cpu, "{:.1f}%")), ("App memory", number(own, "{:,.0f} MB")),
+                ("System memory", "Not measured" if used is None else f"{used:.1f} / {total:.1f} GB"),
+                ("Uptime", diag.uptime(self.started)), ("Telegram latency", "Not measured"),
+                ("MT5 request", number(market.latency_ms, "{:.1f} ms")),
+                ("Data refresh", number(market.poll_ms, "{:.1f} ms")),
+                ("Signal processing", number(processing, "{:.2f} s")),
+                ("Order execution", number(execution, "{:.2f} s")),
+                ("UI queue", str(self.controller.events.qsize())),
+                ("Audit queue", f"{audit.pending()} ({audit.dropped} lost)"),
+                ("Heartbeat", clock(max(monitor.last_ok.values(), default=None))),
+                ("Market update", clock(market.created)),
+                ("Last failure", f"{failures[-1][1]} {clock(failures[-1][0])}" if failures else "None")]
+
+    def _paint_health(self):
+        rows = self.health_rows()
+
+        def draw(tag):
+            x0, y0, x1, y1 = self._diag_box
+            step = max(19, min(25, (y1 - y0 - 72) / len(rows)))
+            for i, (label, value) in enumerate(rows):
+                self._field(x0 + 10, y0 + 30 + i * step, x1 - x0 - 20, label, value, tag=tag, h=step - 3)
+
+        self._region("diagnostics", ("health", tuple(rows)), draw)
 
     def export_logs(self, lines):
         folder = self.controller.store.data_dir

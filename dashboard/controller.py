@@ -275,6 +275,10 @@ class CopierController:
                     raise RuntimeError("Settings changed since they were loaded. Close and reopen the app first.")
                 if self.telegram.busy:
                     raise RuntimeError("Finish or cancel the Telegram sign-in first.")
+                account, expected = self.get_market_snapshot().account, self.store.get("MT5_LOGIN")
+                if not self.store.is_dry_run() and account and expected and account.login != expected:
+                    raise RuntimeError("The MT5 terminal is logged in to a different account from the one "
+                                       "configured. Fix this before trading live.")
             self._backend.start()
 
         self._submit(run)
@@ -328,6 +332,16 @@ class CopierController:
                 self.events.put(("info", "Nothing changed."))
 
         self._submit(run)
+
+    def engine_running_elsewhere(self) -> bool:
+        """True when another copier (for example `python main.py`) holds this data folder's lock."""
+        from startup_checks import acquire_single_instance_lock, release_single_instance_lock
+
+        lock = acquire_single_instance_lock(self.store.get("LOCK_FILE_PATH") or self.store.data_dir / "copier.lock")
+        if lock is None:
+            return True
+        release_single_instance_lock(lock)
+        return False
 
     def _need_real(self, message: str) -> None:
         if self.simulation:
