@@ -448,3 +448,38 @@ async def test_provider_management_still_acts_while_paused_and_disabled(tmp_path
                               reply_to=SimpleNamespace(reply_to_msg_id=500))
     await main.handle_new_message(SimpleNamespace(message=message, chat_id=CHAT, is_reply=True))
     assert calls
+
+
+def test_us30_order_refused_while_paused_is_not_replayed_on_restart(tmp_path, monkeypatch):
+    import us30_channel
+
+    placed = []
+    text = "BUY STOP\nEntry: 51500\nSL: 51200\nTP: 51800"
+    executor = SimpleNamespace(
+        dry_run=True, get_bot_pending_orders=lambda symbol: [], resolve_symbol=lambda s: s,
+        ensure_symbol=lambda s: True, get_tick=lambda s: SimpleNamespace(bid=51000.0, ask=51001.0),
+        place_stop_order=lambda **k: placed.append(k) or 1, cancel_pending_order=lambda t: True)
+
+    async def get_messages(chat, limit):
+        return [SimpleNamespace(id=77, message=text, date=None)]
+
+    async def quiet(*_a, **_k):
+        return None
+
+    assert us30_channel.parse_us30_message(text)["action"] == "PLACE_STOP_ORDERS"
+    monkeypatch.setattr(main, "executor", executor)
+    monkeypatch.setattr(main, "telethon_client", SimpleNamespace(get_messages=get_messages))
+    monkeypatch.setattr(main, "notify_saved_messages", quiet)
+    monkeypatch.setattr(main, "resolve_us30_order_lot", lambda *a, **k: 0.1)
+    monkeypatch.setattr(main, "session_trading_blocked", lambda: False)
+    monkeypatch.setattr(main, "_us30_state", us30_channel.US30ChannelState(tmp_path / "us30.json"))
+    entry_gate.set_paused(True)
+    asyncio.run(main.handle_us30_channel_message(
+        SimpleNamespace(message=SimpleNamespace(id=77, message=text), chat_id=-1001209897023)))
+    entry_gate.set_paused(False)  # app reopened: pause is reset, state comes from disk
+    monkeypatch.setattr(main, "_us30_state", us30_channel.US30ChannelState(tmp_path / "us30.json"))
+    asyncio.run(main.sync_us30_channel_startup(-1001209897023))
+    assert placed == []
+    monkeypatch.setattr(main, "_us30_state", us30_channel.US30ChannelState(tmp_path / "other.json"))
+    asyncio.run(main.sync_us30_channel_startup(-1001209897023))
+    assert len(placed) == 1  # control: without the memory the same message would be placed

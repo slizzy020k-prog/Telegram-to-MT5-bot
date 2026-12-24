@@ -101,8 +101,7 @@ Behaviour to know:
 * A provider edit can still move a waiting order's price in place. If it would need cancel-and-replace,
   the old order is kept unchanged.
 * Pause itself resets when the app closes. Skipped signals are now saved and stay skipped.
-* US30: on start or reconnect it re-reads today's messages and can place still-valid orders refused
-  earlier. Disable that channel to prevent it.
+* US30 (corrected): orders refused while paused or disabled are recorded as processed and are not placed on restart (covered by a test).
 
 ## 5. Simulation mode
 

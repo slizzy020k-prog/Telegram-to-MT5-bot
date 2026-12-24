@@ -328,18 +328,19 @@ python dashboard_app.py              # opens with the engine stopped; nothing co
 python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram or MT5
 ```
 
-* **Screens:** Dashboard, Market Watch, Channels & Groups, Symbol Mapping, Risk Settings, System Logs.
+* **Screens:** Dashboard, Market Watch, Channels & Groups, Symbol Mapping, Risk Settings, System Logs, Connection & Setup.
 * **Modes:** *Simulation* (made-up data, no MT5 or Telegram), *Dry run* (`DRY_RUN=true`: real broker prices, no orders), *Live*. Switch between Dry run and Live by editing `.env` and restarting. Starting the engine in either asks for confirmation.
-* **Log in to Telegram first** with `python auth.py`. The dashboard never prompts for a login code.
+* **First-time setup** is on *Connection & Setup*: save your API ID, API Hash, phone number and MT5 login, add channels on *Channels & Groups*, close and reopen the app, then press *Connect Telegram* and enter the code (and two-step password if asked). Codes and passwords are never saved. `python auth.py` still works and uses the same session file. Setup is not saved in Simulation mode.
 * **Start / Stop.** Starting in live mode asks for confirmation. Stopping or closing never closes positions or cancels pending orders, but they are no longer managed while the engine is off.
-* **Pause parsing / channel switches** block *new* orders only. Closing, breakeven and SL/TP changes keep working. A signal skipped this way is not executed later, even if edited after a restart (kept in `skipped_signals.json`). Exception: see the US30 limit below. Pause resets when the app closes; channel switches are saved in `dashboard_config.json` and are ignored by `python main.py`.
+* **Pause parsing / channel switches** block *new* orders only. Closing, breakeven and SL/TP changes keep working. A signal skipped this way is not executed later, even if edited after a restart (kept in `skipped_signals.json`). Pause resets when the app closes; channel switches are saved in `dashboard_config.json` in the data folder and are applied at startup by `python main.py` too (a running command-line copier picks up changes only after restart).
 * **CONNECT MT5** reads prices, candles, the account and open positions from the account your terminal is already logged in to. It never logs in or switches account. It is separate from the trading engine, so prices continue while trading is paused or stopped. Disconnect is refused while a live engine is running.
 * **Dry run is read-only toward MT5:** order requests are refused inside the executor and at the MetaTrader5 function itself. Simulated trades still use the copier's own placeholder prices, not the live ones.
 * **A price is shown as LIVE only while it is changing** (stale after 30 seconds). Chart times are broker server time. Levels are shown only where the broker or the copier's state file has them; breakeven appears once the copier has recorded one.
 * **Market symbols** come from Symbol Mapping, then common names and broker suffixes. BTCXAU is monitored only, never traded.
 * **Balance charts** use samples the app records once a minute in `equity_history.jsonl`. Realised today, deposits and credit are shown separately.
-* **Settings** are written to `.env` (a `.env.bak-*` copy is made first) and apply after restarting the app.
-* **Signals today** counts entries seen since the app opened; the separate US30 channel is not included. Account figures need MT5 to be connected.
+* **Settings** are written to `.env` (a `.env.bak-*` copy is made first) and apply after restarting the app. If the old values were already loaded, Start is refused until you reopen it.
+* **Channels:** one channel must remain, and a channel with open trades or pending orders cannot be removed (disable it instead). Figures come from `signals_state.json` (kept 7 days) and the trade ledger.
+* **Signals today** counts entries seen since the app opened; the separate US30 channel is not included in that count. Account figures need MT5 to be connected.
 
 ### Building the `.exe` (on Windows 11)
 
@@ -347,11 +348,11 @@ Install Python 3.12 (64-bit) from python.org, then double-click `build_exe.bat` 
 
 The `.exe` keeps its files in `%LOCALAPPDATA%\TelegramMT5Copier`. **Before first use**, close any running copier and copy these from your project folder into it: `.env`, `copier_session.session` (or your session name), `signals_state.json`, `trades_ledger.jsonl`, `us30_channel_state.json`, `skipped_signals.json`, `dashboard_config.json`, `equity_history.jsonl` (if present). Skipping the state file means open trades are not tracked as before. To use another folder, set the `COPIER_DATA_DIR` environment variable. Never share that folder.
 
-A second copier for the same `MT5_LOGIN` and mode is refused, within one Windows sign-in. An **older** `main.py` (without this change, such as the current `main` branch) does not take this lock, so always close it first. Set `MT5_LOGIN` in every copy.
+A second copier for the same `MT5_LOGIN` and mode is refused, within one Windows sign-in. An **older** copy of `main.py` does not take this lock, so always close it first. Set `MT5_LOGIN` in every copy.
 
-**US30 limit:** on start or reconnect the US30 channel re-reads today's messages and places orders that are still valid, which can include ones refused earlier while paused. Disable that channel to prevent it.
+**US30:** an order refused while paused or while the channel is disabled is remembered in `us30_channel_state.json` and is not placed when the engine restarts.
 
 ### Troubleshooting
-* *Telegram is not logged in*: run `python auth.py`, then copy the new `.session` file as above.
+* *Telegram is not logged in*: open Connection & Setup and press Connect Telegram.
 * *Another copier is already running*: close the other copier window.
 * Details are in `copier.log` in the data folder, and on the System Logs page.
