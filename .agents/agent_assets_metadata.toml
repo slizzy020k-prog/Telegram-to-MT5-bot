@@ -154,3 +154,31 @@ mtime_ms = 1798087677831
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/7e38db7f-7e98-4094-ad1b-c4e24893d54c/2d0efd5f-6901-4d0a-9e03-4da37dbd0e14"
 storage_version_token = "1798087690898722"
 content_type = "image/png"
+
+[[outputs]]
+id = "YxiH3vxVx7aLRbNEbcC-R"
+uri = "file://docs/development/screens/market-intelligence-calendar.png"
+type = "image"
+title = "Market Intelligence: calendar"
+description = "Linux test run; calendar data fetched from official feeds, prices simulated"
+logical_id = "a802a4dd-e955-4847-9dc3-f3c43cdb569f"
+content_hash = "sha256:cb9875c3d8c4bc5ff1750e4a6937e16dd007dd9b0f8a3c1c2822892eb1fb44ce"
+size = 389291
+mtime_ms = 1798087995508
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/a802a4dd-e955-4847-9dc3-f3c43cdb569f/d81308f6-6d7c-4add-9076-405d442520b6"
+storage_version_token = "1798088006348874"
+content_type = "image/png"
+
+[[outputs]]
+id = "2gVYPk06xqHYZs6vGMD6L"
+uri = "file://docs/development/screens/market-intelligence-sessions.png"
+type = "image"
+title = "Market Intelligence: sessions"
+description = "Linux test run; calendar data fetched from official feeds, prices simulated"
+logical_id = "d9b86285-9a4f-49f0-b6b8-06f4f0f570e8"
+content_hash = "sha256:6cf18bf60889ffd56b6f4227e8b4834914b1926daba3505deb8d1a0668860ce8"
+size = 318237
+mtime_ms = 1798087995512
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/d9b86285-9a4f-49f0-b6b8-06f4f0f570e8/97c2af27-3658-4c07-bf26-e44b2fbe29e6"
+storage_version_token = "1798088007275049"
+content_type = "image/png"

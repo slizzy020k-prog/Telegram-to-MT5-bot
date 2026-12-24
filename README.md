@@ -361,6 +361,15 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 * The impact rating is this app's own rule of thumb. Alerts are off by default, information only, and never change trading.
 * Set `COPIER_OFFLINE=1` to stop all feed downloads.
 
+### Strategy Lab
+* Replays signals against past prices in a separate process that never loads MetaTrader5 or the engine. Test settings do not change `.env` or live settings.
+* Signals CSV: `time,text,provider`. Prices CSV: `time,open,high,low,close` or ticks `time,bid,ask`. All times UTC.
+* It reuses the parser and the engine's stop, breakeven, ATR, MFE and R-Lock functions, but it is an approximation: runner stages, later channel messages, staged entry, spread pauses and daily limits are not modelled.
+* With candles, the order of prices inside a candle is unknown, so the stop is assumed to be hit first. Past results never guarantee future results.
+
+### Signal providers
+* Channels & Groups has Performance and Compare tabs. A trade counts for a provider only when its chat ID is saved, or, for US30, when broker history shows the comment the US30 handler writes (last 90 days, MT5 connected, live only).
+
 ### Reliability
 * **Audit trail:** while the engine runs (dashboard or `python main.py`), signals, broker requests and answers, closed trades and the engine's own decision messages are saved in `audit.db` in the data folder. Export it from System Logs. It never delays or stops trading; if it cannot be written, trading continues.
 * **Connection watch:** losses and recoveries of Telegram and MT5 are logged and shown in a banner. Nothing is restarted or unpaused for you. MT5 market data retries after 5 s, doubling to 60 s.

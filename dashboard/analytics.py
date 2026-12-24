@@ -405,5 +405,5 @@ def sample_trades(now: Optional[float] = None, count: int = 90) -> List[Trade]:
             "SIMULATED", tickets, entry, round(entry + sign * pnl * unit, 2), layer["initial_sl"], layer["sl"],
             layer["tp"], duration,
             "BREAKEVEN" if pnl == 0 else rng.choice(("TP1", "TRAIL_STOP") if pnl > 0 else ("STOP_LOSS",)), (layer,),
-            round(abs(rng.gauss(4, 3)) * unit, 2), round(pnl / 5, 2) if symbol == "XAUUSD" else None))
+            round((max(0.0, pnl) + abs(rng.gauss(4, 3))) * unit, 2), round(pnl / 5, 2) if symbol == "XAUUSD" else None))
     return sorted(trades, key=lambda t: t.closed)

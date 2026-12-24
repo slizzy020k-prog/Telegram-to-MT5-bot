@@ -14,9 +14,11 @@ import queue
 import random
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
+from dashboard.providers import us30_trades
 from typing import Any, Callable, Deque, Dict, List, NamedTuple, Optional, Tuple
 
 log = logging.getLogger("copier.dashboard")
@@ -161,7 +163,7 @@ class ReadOnlyMT5:
     _ALLOWED = frozenset({
         "initialize", "shutdown", "last_error", "terminal_info", "account_info", "symbol_info",
         "symbol_info_tick", "symbol_select", "symbols_get", "copy_rates_from_pos", "positions_get",
-        "history_deals_get", "orders_get",
+        "history_deals_get", "orders_get", "copy_rates_range",
     })
 
     def __init__(self, module: Any):
@@ -351,6 +353,36 @@ class Mt5Source:
         if executor is None or not hasattr(executor, "_get_dynamic_risk_policy"):
             return None
         return executor._get_dynamic_risk_policy(symbol), executor._get_lifecycle_policy(symbol)
+
+    def history(self, key: str, start: float, end: float) -> Optional[list]:
+        """One-minute candles [utc time, open, high, low, close] for the Strategy Lab."""
+        instrument = next(i for i in INSTRUMENTS if i.key == key)
+        symbol = self.resolve(instrument) if self.connected else None
+        if not symbol:
+            return None
+        offset = self._server_offset()
+        moment = lambda stamp: datetime.fromtimestamp(stamp + offset, timezone.utc)
+        rows = self._call_waiting("copy_rates_range", symbol, _MT5_TIMEFRAMES["M1"], moment(start), moment(end))
+        if rows is None or not len(rows):
+            return None
+        return [[int(r["time"]) - offset, float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"])]
+                for r in rows]
+
+    def us30_history(self, days: int = 90) -> Optional[list]:
+        """Closed trades of the US30 channel, which the engine does not write to its ledger."""
+        if not self.connected or self._gateway is None:
+            return None
+        config = self._gateway.config
+        ids = list(getattr(config, "US30_CHANNEL_IDS", ()) or ())
+        if not ids:
+            return []
+        now = datetime.now(timezone.utc)
+        deals = self._call_waiting("history_deals_get", now - timedelta(days=days), now + timedelta(days=1))
+        if deals is None:
+            return None
+        return us30_trades(deals, getattr(config, "MAGIC_NUMBER", None), str(ids[-1]),
+                           self._account.currency if self._account else "",
+                           login=self._account.login if self._account else "", offset=self._server_offset())
 
     def discover(self, key: str) -> List[str]:
         """Broker symbol names that look like this instrument."""
@@ -668,6 +700,12 @@ class SimSource:
         return (0.0, 0.0)
 
     def policies(self, symbol: str) -> Optional[tuple]:
+        return None
+
+    def history(self, key: str, start: float, end: float) -> Optional[list]:
+        return None
+
+    def us30_history(self, days: int = 90) -> Optional[list]:
         return None
 
     def _walk(self, end: float, step: float, count: int) -> List[float]:

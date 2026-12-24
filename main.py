@@ -4839,6 +4839,7 @@ async def handle_us30_channel_message(event: Any) -> None:
         )
 
     logger.info(f"[US30] Msg {msg_id} action={action} -> {res}")
+    audit.record("signal_received", signal=msg_id, chat=chat_id, symbol=us30_sym, reason=f"US30 {action}")
     lines: List[str] = []
     if res.get("placed"):
         placed_txt = ", ".join(
