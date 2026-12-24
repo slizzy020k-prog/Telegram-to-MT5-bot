@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import json
+import os
 import threading
 import time
 from collections import deque
-from typing import Any, Deque, Dict, Iterable, Iterator, Optional
+from typing import Any, Deque, Dict, Iterable, Iterator, List, Optional
 
 _lock = threading.Lock()
 _paused = False
@@ -23,6 +25,24 @@ _source_chat: contextvars.ContextVar = contextvars.ContextVar("entry_source_chat
 
 # Entry signals seen by this process (read by the dashboard, never by trading logic).
 _signals: Deque[Dict[str, Any]] = deque(maxlen=200)
+
+# Refused signals, saved so that an edit after a restart cannot execute them.
+_skipped: List[str] = []
+_skip_file: Optional[str] = None
+
+
+def use_skip_file(path: Any) -> None:
+    global _skip_file, _skipped
+    with _lock:
+        _skip_file = str(path)
+        try:
+            with open(_skip_file, encoding="utf-8") as handle:
+                saved = [str(item) for item in json.load(handle)]
+        except FileNotFoundError:
+            saved = []
+        except (OSError, ValueError, TypeError) as exc:
+            raise RuntimeError(f"Cannot read {_skip_file}; fix or delete it before starting: {exc}") from exc
+        _skipped = list(dict.fromkeys(saved + _skipped))[-1000:]
 
 
 def chat_key(chat_id: Any) -> str:
@@ -78,15 +98,20 @@ def record_signal(chat_id: Any, msg_id: Any, symbol: str, direction: str, skippe
             "chat_id": chat_id, "msg_id": msg_id, "symbol": symbol, "direction": direction,
             "skipped": skipped, "at": time.time(),
         })
+        key = f"{chat_key(chat_id)}:{msg_id}"
+        if skipped and key not in _skipped:
+            _skipped.append(key)
+            del _skipped[:-1000]
+            if _skip_file:
+                with open(_skip_file + ".tmp", "w", encoding="utf-8") as handle:
+                    json.dump(_skipped, handle)
+                os.replace(_skip_file + ".tmp", _skip_file)
 
 
 def was_skipped(chat_id: Any, msg_id: Any) -> bool:
     """A signal refused while paused/disabled must never execute later through an edit."""
     with _lock:
-        return any(
-            s["skipped"] and s["msg_id"] == msg_id and chat_key(s["chat_id"]) == chat_key(chat_id)
-            for s in _signals
-        )
+        return f"{chat_key(chat_id)}:{msg_id}" in _skipped
 
 
 def recent_signals() -> list:
@@ -97,5 +122,8 @@ def recent_signals() -> list:
 def reset() -> None:
     set_paused(False)
     set_disabled_chats(())
+    global _skip_file
     with _lock:
         _signals.clear()
+        _skipped.clear()
+        _skip_file = None

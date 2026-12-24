@@ -7,7 +7,7 @@ set "ONEFILE="
 if /i "%~1"=="onefile" set "ONEFILE=1"
 
 if not exist .venv-build\Scripts\python.exe (
-    py -3 -m venv .venv-build || python -m venv .venv-build || goto :failed
+    py -3.12 -m venv .venv-build || python -m venv .venv-build || goto :failed
 )
 set "PY=.venv-build\Scripts\python.exe"
 "%PY%" -m pip install --upgrade pip || goto :failed

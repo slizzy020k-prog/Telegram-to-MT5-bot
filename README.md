@@ -330,7 +330,7 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 
 * **Log in to Telegram first** with `python auth.py`. The dashboard never prompts for a login code.
 * **Start / Stop.** Starting in live mode asks for confirmation. Stopping or closing never closes positions or cancels pending orders, but they are no longer managed while the engine is off.
-* **Pause parsing / channel switches** block *new* orders only. Closing, breakeven and SL/TP changes keep working. A signal skipped this way is not executed later. Pause resets when the app closes; channel switches are saved in `dashboard_config.json` and are ignored by `python main.py`.
+* **Pause parsing / channel switches** block *new* orders only. Closing, breakeven and SL/TP changes keep working. A signal skipped this way is not executed later, even if edited after a restart (kept in `skipped_signals.json`). Exception: see the US30 limit below. Pause resets when the app closes; channel switches are saved in `dashboard_config.json` and are ignored by `python main.py`.
 * **Settings** are written to `.env` (a `.env.bak-*` copy is made first) and apply after restarting the app.
 * **Signals today** counts entries seen since the app opened; the separate US30 channel is not included. Account figures show *Unavailable* in `DRY_RUN` or when MT5 is disconnected.
 
@@ -338,9 +338,11 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 
 Install Python 3.12 (64-bit) from python.org, then double-click `build_exe.bat` (or run `build_exe.bat onefile`). It builds with PyInstaller and self-tests the result. Try the one-folder build first.
 
-The `.exe` keeps its files in `%LOCALAPPDATA%\TelegramMT5Copier`. **Before first use**, close any running copier and copy these from your project folder into it: `.env`, `copier_session.session` (or your session name), `signals_state.json`, `trades_ledger.jsonl`, `us30_channel_state.json`. Skipping the state file means open trades are not tracked as before. To use another folder, set the `COPIER_DATA_DIR` environment variable. Never share that folder.
+The `.exe` keeps its files in `%LOCALAPPDATA%\TelegramMT5Copier`. **Before first use**, close any running copier and copy these from your project folder into it: `.env`, `copier_session.session` (or your session name), `signals_state.json`, `trades_ledger.jsonl`, `us30_channel_state.json`, `skipped_signals.json`, `dashboard_config.json`. Skipping the state file means open trades are not tracked as before. To use another folder, set the `COPIER_DATA_DIR` environment variable. Never share that folder.
 
-Only one copier can run per MT5 account and mode, so the `.exe` refuses to start its engine while `main.py` is running with the same settings.
+A second copier for the same `MT5_LOGIN` and mode is refused, within one Windows sign-in. An **older** `main.py` (without this change, such as the current `main` branch) does not take this lock, so always close it first. Set `MT5_LOGIN` in every copy.
+
+**US30 limit:** on start or reconnect the US30 channel re-reads today's messages and places orders that are still valid, which can include ones refused earlier while paused. Disable that channel to prevent it.
 
 ### Troubleshooting
 * *Telegram is not logged in*: run `python auth.py`, then copy the new `.session` file as above.

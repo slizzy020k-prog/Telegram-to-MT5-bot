@@ -1,0 +1,16 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "J5jPxXbOpHbPbQriV3sNO"
+uri = "file://docs/development/dashboard-review.md"
+type = "text"
+title = "Dashboard pre-push review"
+description = "Test failures, changed files, safety checks, build steps and limitations"
+logical_id = "faea5684-0b7b-4d18-8228-7a2f2871fff6"
+content_hash = "sha256:3f1c1c89c2e89110cdd602b8c290045bd6e93f756116562bcc8e377de07087ee"
+size = 8917
+mtime_ms = 1798075332268
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/faea5684-0b7b-4d18-8228-7a2f2871fff6/f4fb540f-963d-49b4-b228-a166ad69bf76"
+storage_version_token = "1798075333872179"
+content_type = "text/markdown"

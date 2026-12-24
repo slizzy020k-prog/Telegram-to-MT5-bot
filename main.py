@@ -9882,6 +9882,7 @@ async def main(interactive_login: bool = True) -> None:
     proximity_task: Optional[asyncio.Task] = None
 
     try:
+        entry_gate.use_skip_file(BASE_DIR / "skipped_signals.json")
         cleaned = state_mgr.cleanup_old_signals(days=7)
         if cleaned > 0:
             logger.info(f"Cleaned up {cleaned} historical closed trade(s) from state file.")

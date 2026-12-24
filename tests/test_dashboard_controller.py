@@ -315,6 +315,7 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "_daily_loss_terminate_requested", False)
     monkeypatch.setattr(main, "telethon_client", None)
     monkeypatch.setattr(main, "LOCK_FILE_PATH", tmp_path / "engine.lock")
+    monkeypatch.setattr(main, "BASE_DIR", tmp_path)
     backend = LiveBackend(SettingsStore(tmp_path), LogBridge(), import_engine=lambda: main)
     yield backend
     backend.stop()
@@ -390,3 +391,59 @@ def test_paused_us30_replacement_keeps_the_resting_order(tmp_path):
         executor, state, symbol="DJ30.s", lot=0.1,
     )
     assert cancelled == [] and "paused" in result["failed"][0]["error"]
+
+
+def test_skipped_signal_is_remembered_after_restart(tmp_path):
+    entry_gate.use_skip_file(tmp_path / "skipped.json")
+    entry_gate.record_signal(CHAT, 77, "XAUUSD.s", "BUY", skipped="paused")
+    entry_gate.reset()
+    entry_gate.use_skip_file(tmp_path / "skipped.json")
+    assert entry_gate.was_skipped(CHAT, 77)
+
+
+def test_closes_and_stop_changes_reach_mt5_while_paused(monkeypatch):
+    sent = []
+    done = SimpleNamespace(retcode=10009, order=1, comment="")
+    position = SimpleNamespace(ticket=7, symbol="XAUUSD.s", type=0, volume=0.01, sl=3870.0, tp=3900.0,
+                               price_open=3885.0, price_current=3890.0, magic=777001, profit=0.0)
+    monkeypatch.setattr(mt5_executor.mt5, "positions_get", lambda **k: [position])
+    monkeypatch.setattr(mt5_executor.mt5, "order_send", lambda request: sent.append(dict(request)) or done)
+    executor = mt5_executor.MT5Executor(dry_run=False)
+    monkeypatch.setattr(executor, "_ensure_connected", lambda: True)
+    monkeypatch.setattr(executor, "get_symbol_info", lambda s: SimpleNamespace(
+        digits=2, point=0.01, trade_stops_level=0, trade_freeze_level=0, filling_mode=2,
+        volume_min=0.01, volume_max=100.0, volume_step=0.01))
+    monkeypatch.setattr(executor, "get_tick", lambda s: SimpleNamespace(bid=3890.0, ask=3890.2))
+    entry_gate.set_paused(True)
+    entry_gate.set_disabled_chats([CHAT])
+    with entry_gate.from_chat(CHAT):
+        assert executor.close_market_position(7)
+        assert executor.modify_position_sltp(ticket=7, sl=3886.0, tp=3900.0)
+    assert [r.get("position") for r in sent] == [7, 7]
+    assert sent[1]["sl"] == 3886.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,method", [
+    ("Close all now", "close_signal_exposure"), ("BE", "apply_signal_breakeven"),
+])
+async def test_provider_management_still_acts_while_paused_and_disabled(tmp_path, monkeypatch, text, method):
+    monkeypatch.setattr(main, "state_mgr", main.StateManager(tmp_path / "state.json"))
+    executor = mt5_executor.MT5Executor(dry_run=True)
+    monkeypatch.setattr(main, "executor", executor)
+    # Isolate from flags and de-duplication caches other tests leave on `main`.
+    for flag in ("TRADING_HALTED", "_daily_loss_locked", "_daily_win_terminate_requested",
+                 "_daily_loss_terminate_requested"):
+        monkeypatch.setattr(main, flag, False)
+    for cache in ("_recent_messages", "_recent_message_texts", "_deleted_messages"):
+        monkeypatch.setattr(main, cache, {})
+    calls = []
+    real = getattr(executor, method)
+    monkeypatch.setattr(executor, method, lambda *a, **k: calls.append(1) or real(*a, **k))
+    main.state_mgr.create_signal(500, "XAUUSD.s", "BUY", chat_id=CHAT, market_tickets=[11])
+    entry_gate.set_paused(True)
+    entry_gate.set_disabled_chats([CHAT])
+    message = SimpleNamespace(id=501, message=text, date=None, forward=None, reply_to_msg_id=500,
+                              reply_to=SimpleNamespace(reply_to_msg_id=500))
+    await main.handle_new_message(SimpleNamespace(message=message, chat_id=CHAT, is_reply=True))
+    assert calls
