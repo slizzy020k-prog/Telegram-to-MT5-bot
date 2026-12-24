@@ -406,7 +406,7 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 
 ### Building the `.exe` (on Windows 11)
 
-Install Python 3.12 (64-bit) from python.org, then double-click `build_exe.bat` (or run `build_exe.bat onefile`). It builds with PyInstaller and self-tests the result. Try the one-folder build first.
+Install Python 3.12 (64-bit) from python.org, then double-click `build_exe.bat` (or run `build_exe.bat onefile`). It builds with PyInstaller and self-tests the result. Try the one-folder build first. A successful build also adds a **Telegram MT5 Copier** shortcut to your desktop.
 
 The `.exe` keeps its files in `%LOCALAPPDATA%\TelegramMT5Copier`. **Before first use**, close any running copier and copy these from your project folder into it: `.env`, `copier_session.session` (or your session name), `signals_state.json`, `trades_ledger.jsonl`, `us30_channel_state.json`, `skipped_signals.json`, `dashboard_config.json`, `equity_history.jsonl` (if present). Skipping the state file means open trades are not tracked as before. To use another folder, set the `COPIER_DATA_DIR` environment variable. Never share that folder.
 
