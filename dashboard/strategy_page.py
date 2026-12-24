@@ -16,6 +16,7 @@ from typing import Callable
 
 import customtkinter as ctk
 
+from instruments import mentions_btcxau
 from dashboard import analytics as an, strategy as lab, theme as t, widgets as w
 
 VIEWS = ("Replay", "Results", "Compare", "Diagnostics")
@@ -152,7 +153,10 @@ class StrategyPage:
             self.paint()
             return
         start, end = min(s["time"] for s in signals) - 7200, max(s["time"] for s in signals) + 2 * 86400
-        symbol = "BTCUSD" if all("BTC" in s["text"].upper() for s in signals) else "XAUUSD"
+        if all(mentions_btcxau(s["text"]) for s in signals):
+            symbol = "BTCXAU"
+        else:
+            symbol = "BTCUSD" if all("BTC" in s["text"].upper() for s in signals) else "XAUUSD"
         path = self.controller.store.data_dir / f"lab_history_{symbol}.csv"
 
         def done(result, error) -> None:

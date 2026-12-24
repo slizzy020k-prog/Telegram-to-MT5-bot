@@ -60,6 +60,8 @@ class CopierController:
             engine_alive=lambda: self._live.alive)
         self._worker = threading.Thread(target=self._work, name="copier-controller", daemon=True)
         self._worker.start()
+        self._alerts: queue.Queue = queue.Queue()
+        self._alert_thread: Optional[threading.Thread] = None
         self._market_live = market_source or md.Mt5Source(data_dir=self.store.data_dir, on_attach=self.logs.attach)
         self._market_sim = md.SimSource()
         self.market = md.MarketWorker(
@@ -82,6 +84,22 @@ class CopierController:
         for message in messages:
             self.logs.add("info", f"Market alert: {message}", time.time())
         return messages
+
+    def poll_market_alerts(self) -> list:
+        """Alerts found by the last background check, then starts the next one. Safe on the window thread."""
+        ready: list = []
+        while not self._alerts.empty():
+            ready += self._alerts.get_nowait()
+        if self._alert_thread is None or not self._alert_thread.is_alive():
+            def check() -> None:
+                try:
+                    self._alerts.put(self.market_alerts())
+                except Exception as exc:  # an unreadable feed cache is not worth an error box
+                    log.warning(f"Market alerts: {exc}")
+
+            self._alert_thread = threading.Thread(target=check, name="market-alerts", daemon=True)
+            self._alert_thread.start()
+        return ready
 
     # -- history (read-only) ----------------------------------------------------
     def data_file(self, setting: str, name: str):

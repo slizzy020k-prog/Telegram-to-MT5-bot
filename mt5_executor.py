@@ -15,6 +15,7 @@ import MetaTrader5 as mt5
 
 import audit
 import entry_gate
+import mt5_link
 
 import config as _config
 from instruments import (
@@ -746,17 +747,13 @@ class MT5Executor:
             self._last_preflight_ctx = None
             return True
 
+        # Outside the trading lock, so a slow or absent terminal blocks nobody else.
+        ok, problem = mt5_link.initialize(mt5, _cfg("MT5_PATH", MT5_PATH) or "")
+        if not ok:
+            logger.error(f"MT5 initialize() failed: {problem}")
+            return False
+
         with self._mt5_lock:
-            init_kwargs = {}
-            mt5_path = _cfg("MT5_PATH", MT5_PATH)
-            if mt5_path:
-                init_kwargs["path"] = mt5_path
-
-            if not mt5.initialize(**init_kwargs):
-                err = mt5.last_error()
-                logger.error(f"MT5 initialize() failed: {err}")
-                return False
-
             mt5_login = _cfg("MT5_LOGIN", MT5_LOGIN)
             mt5_password = _cfg("MT5_PASSWORD", MT5_PASSWORD)
             mt5_server = _cfg("MT5_SERVER", MT5_SERVER)
@@ -1200,7 +1197,7 @@ class MT5Executor:
 
             if not trs:
                 return 0.0
-            atr_val = round(sum(trs) / len(trs), 4)
+            atr_val = round(sum(trs) / len(trs), 8 if sum(trs) < 0.1 * len(trs) else 4)  # BTCXAU is tiny
             if atr_val > 0.0 and atr_cache is not None:
                 atr_cache[cache_key] = (time.monotonic(), atr_val)
             return atr_val

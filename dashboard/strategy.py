@@ -16,13 +16,16 @@ import math
 import random
 import sys
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-PIP = {"XAUUSD": 0.10, "GOLD": 0.10, "BTCUSD": 10.0, "DJ30": 1.0, "US30": 1.0}
-CONTRACT = {"XAUUSD": 100.0, "GOLD": 100.0, "BTCUSD": 1.0, "DJ30": 1.0, "US30": 1.0}
+from instruments import (BTCXAU_MAX, BTCXAU_PIP, could_be_btcxau_follow_up, gold_dollar_scale, is_btcxau,
+                         price_text)
+
+PIP = {"XAUUSD": 0.10, "GOLD": 0.10, "BTCUSD": 10.0, "DJ30": 1.0, "US30": 1.0, "BTCXAU": BTCXAU_PIP}
+CONTRACT = {"XAUUSD": 100.0, "GOLD": 100.0, "BTCUSD": 1.0, "DJ30": 1.0, "US30": 1.0, "BTCXAU": 1.0}
 LAYERS = ("L1", "L2", "L3", "L4")
 NOT_MODELLED = (
     "Edited, replied-to and deleted messages (for example levels added later to a 'now' entry, which opens more layers).",
@@ -31,6 +34,7 @@ NOT_MODELLED = (
     "Lot caps, balance-based lot sizes, broker rejections, freeze levels and the delayed 'now' timer.",
     "The copier checks prices every second; this test only sees the prices in the file.",
     "Only gold has been compared with the copier; US30 channel orders follow their own rules.",
+    "BTCXAU profit is in gold: set the rate to your account-currency value of one XAU.",
 )
 TIMEFRAMES = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600}
 MAX_STEPS = 500_000
@@ -93,6 +97,7 @@ def read_prices(path: str, spread: float) -> Tuple[List[Step], bool]:
         if missing:
             raise ValueError(f"price file needs column(s): {', '.join(missing)}")
         steps = []
+        narrow = None
         for number, row in enumerate(reader, start=2):
             if len(steps) >= MAX_STEPS:
                 raise ValueError(f"price file has more than {MAX_STEPS:,} rows; use a shorter period")
@@ -100,13 +105,17 @@ def read_prices(path: str, spread: float) -> Tuple[List[Step], bool]:
                 when = parse_time(row[names["time"]])
                 if ticks:
                     bid = float(row[names["bid"]])
-                    ask = float(row[names["ask"]]) if "ask" in names and row[names["ask"]] else bid + spread
+                    if narrow is None:  # the spread setting is in gold dollars; BTCXAU quotes are far smaller
+                        narrow = spread * (BTCXAU_PIP / 0.10 if bid < BTCXAU_MAX else 1.0)
+                    ask = float(row[names["ask"]]) if "ask" in names and row[names["ask"]] else bid + narrow
                     steps.append(Step(when, bid, bid, bid, bid, max(0.0, ask - bid)))
                 else:
                     o, h, l, c = (float(row[names[k]]) for k in ("open", "high", "low", "close"))
                     if not (l <= min(o, c) <= max(o, c) <= h) or l <= 0:
                         raise ValueError
-                    steps.append(Step(when, o, h, l, c, spread))
+                    if narrow is None:
+                        narrow = spread * (BTCXAU_PIP / 0.10 if o < BTCXAU_MAX else 1.0)
+                    steps.append(Step(when, o, h, l, c, narrow))
             except (ValueError, TypeError):
                 raise ValueError(f"price file row {number} cannot be read") from None
     steps.sort(key=lambda s: s.time)
@@ -212,7 +221,7 @@ class Atr:
         """The value the engine would use: it asks again only after a minute."""
         if self.cached and when - self.cached[0] < 60.0:
             return self.cached[1]
-        value = round(self.value, 4)
+        value = round(self.value, 8 if self.value < 0.1 else 4)  # as the engine does
         if value > 0:
             self.cached = (when, value)
         return value
@@ -382,7 +391,8 @@ def plan_signal(number: int, raw: dict, bid: float, spread: float, atr: float, s
     front_run = float(settings.TP_FRONT_RUN_OFFSET) * (pip / 0.10)
     if not single and not (parsed.is_zone and zone) and sl is None and not levels and final_tp is None and not raw_tp1:
         # The engine's market stub: SL 10, TP 5 until the message is edited.
-        sl, final_tp = round(quote - sign * 10.0, digits), round(quote + sign * 5.0, digits)
+        stop, target = (100 * pip, 50 * pip) if is_btcxau(symbol) else (10.0, 5.0)
+        sl, final_tp = round(quote - sign * stop, digits), round(quote + sign * target, digits)
         levels, raw_tp1 = {"TP1": final_tp}, final_tp
     step_scale = 1.0
     scaled = scale_sl_tp_by_atr(side, sl_anchor, tp_anchor, atr, policy, digits, sl, raw_tp1, levels or None,
@@ -427,7 +437,7 @@ def _close(layer: Layer, signal: Signal, price: float, when: float, reason: str,
     layer.state, layer.exit, layer.closed, layer.reason = "closed", round(price, costs.digits), when, reason
     layer.pnl = round(sign * (layer.exit - layer.entry) * layer.lot * contract * costs.rate
                       - costs.commission * layer.lot - costs.swap * layer.lot * nights, 2)
-    signal.events.append((when, f"{layer.name} closed at {layer.exit:g} ({reason}), {layer.pnl:+.2f}"))
+    signal.events.append((when, f"{layer.name} closed at {layer.exit:.10g} ({reason}), {layer.pnl:+.2f}"))
 
 
 def _open_layers(signal: Signal) -> List[Layer]:
@@ -478,7 +488,8 @@ def _margins(costs: Costs, settings) -> Tuple[float, float]:
     distance = costs.stops_distance
     if distance <= 0:
         return 0.0, 0.0
-    return (distance + float(settings.STOP_LEVEL_SAFETY_BUFFER_DOLLARS),
+    safety = float(settings.STOP_LEVEL_SAFETY_BUFFER_DOLLARS) * (BTCXAU_PIP / 0.10 if costs.digits >= 5 else 1.0)
+    return (distance + safety,
             distance * max(1.0, float(settings.STOP_LEVEL_STOPS_DISTANCE_MULT)))
 
 
@@ -511,7 +522,7 @@ def _breakeven(signal: Signal, quote: float, when: float, settings, costs: Costs
                 break
             if _move_stop(signal, layer, stop, quote, costs, settings):
                 layer.stop_source, layer.be_done = "BE_LOCK", True
-                signal.events.append((when, f"{layer.name} stop to {layer.sl:g} (breakeven)"))
+                signal.events.append((when, f"{layer.name} stop to {layer.sl:.10g} (breakeven)"))
                 break
 
 
@@ -553,7 +564,7 @@ def _evaluate(signal: Signal, quote: float, favourable: Dict[str, float], when: 
             if step["should_lift"] and target and sign * (target - quote) >= buffer - 1e-9:
                 layer.tp, layer.stage = round(float(target), costs.digits), step["target_stage_idx"]
                 signal.stage = max(signal.stage, layer.stage)
-                signal.events.append((when, f"{layer.name} target to {layer.tp:g} (TP{layer.stage})"))
+                signal.events.append((when, f"{layer.name} target to {layer.tp:.10g} (TP{layer.stage})"))
         r_floor = initial_r = None
         if lifecycle.r_lock_enabled:
             initial_r = risk_lifecycle.compute_initial_r(layer.entry, layer.initial_sl)
@@ -581,7 +592,7 @@ def _evaluate(signal: Signal, quote: float, favourable: Dict[str, float], when: 
             layer.trailed = layer.stop_source in ("ATR_TRAIL", "MILESTONE_FLOOR", "R_LOCK")
             if result.get("be_armed"):
                 layer.be_locked = signal.be_armed = signal.roles_locked = True
-            signal.events.append((when, f"{layer.name} stop to {layer.sl:g} ({layer.stop_source})"))
+            signal.events.append((when, f"{layer.name} stop to {layer.sl:.10g} ({layer.stop_source})"))
     if sweep and settings.CANCEL_PENDING_ON_PROFIT_LOCK:
         _cancel_pending(signal, when, "profit locked")
 
@@ -623,10 +634,10 @@ def _bank_tp1(signal: Signal, quote: float, when: float, atr, policy, lifecycle,
         if (settings.BE_AFTER_TP1 and sign * (stop - layer.sl) > 1e-9 and sign * (quote - stop) >= buffer - 1e-9
                 and _move_stop(signal, layer, stop, quote, costs, settings)):
             layer.stop_source, layer.be_locked = "BE_LOCK", True
-            signal.events.append((when, f"{layer.name} stop to {layer.sl:g} (breakeven after TP1)"))
+            signal.events.append((when, f"{layer.name} stop to {layer.sl:.10g} (breakeven after TP1)"))
         if tp2 and sign * (tp2 - quote) >= buffer and abs((layer.tp or 0.0) - tp2) > 1e-6:
             layer.tp, layer.stage = round(tp2, costs.digits), 2
-            signal.events.append((when, f"{layer.name} target to {layer.tp:g} (TP2)"))
+            signal.events.append((when, f"{layer.name} target to {layer.tp:.10g} (TP2)"))
     signal.tp1_reached = signal.roles_locked = True
     signal.cleared += [] if "TP1" in signal.cleared else ["TP1"]
     signal.runners = [x.name for x in runners]
@@ -684,10 +695,10 @@ def advance(signal: Signal, step: Step, atr, policy, lifecycle, settings, costs:
             if layer.kind == "market":
                 layer.entry = round(step.open + fill_shift + sign * costs.slippage, costs.digits)
                 layer.state, layer.opened = "open", step.time
-                signal.events.append((step.time, f"{layer.name} opened at {layer.entry:g} ({layer.lot:g} lot)"))
+                signal.events.append((step.time, f"{layer.name} opened at {layer.entry:.10g} ({layer.lot:g} lot)"))
             else:
                 layer.state = "pending"
-                signal.events.append((step.time, f"{layer.name} {layer.kind} order at {layer.price:g}"))
+                signal.events.append((step.time, f"{layer.name} {layer.kind} order at {layer.price:.10g}"))
         if layer.state == "pending":
             low, high, opened = step.low + fill_shift, step.high + fill_shift, step.open + fill_shift
             falls = (layer.kind == "limit") == buy
@@ -698,7 +709,7 @@ def advance(signal: Signal, step: Step, atr, policy, lifecycle, settings, costs:
                     fill = (max(layer.price, opened) if buy else min(layer.price, opened)) + sign * costs.slippage
                 layer.entry, layer.state, layer.opened = round(fill, costs.digits), "open", step.time
                 just_filled.add(layer.name)
-                signal.events.append((step.time, f"{layer.name} filled at {layer.entry:g}"))
+                signal.events.append((step.time, f"{layer.name} filled at {layer.entry:.10g}"))
 
     closed_now, target_hit = False, False
     for layer in _open_layers(signal):
@@ -814,6 +825,14 @@ def _policies(settings, symbol: str):
             risk_lifecycle.scale_lifecycle_policy(risk_lifecycle.read_lifecycle_policy(settings), scale))
 
 
+def _costs_for(symbol: str, costs: Costs) -> Costs:
+    """Costs entered in gold price units, restated in the same number of pips for BTCXAU."""
+    if symbol != "BTCXAU":
+        return costs
+    scale = gold_dollar_scale(symbol)
+    return replace(costs, slippage=costs.slippage * scale, stops_distance=costs.stops_distance * scale, digits=5)
+
+
 def replay(steps: Sequence[Step], signals: Sequence[dict], settings, costs: Costs, manage: bool = True):
     """(executed signals, notes). Steps are processed once, in order: nothing later is consulted."""
     import parser
@@ -839,13 +858,25 @@ def replay(steps: Sequence[Step], signals: Sequence[dict], settings, costs: Cost
             if step.time - (raw["time"] + costs.latency) > 3600:
                 skipped += 1  # no price within an hour of the message
                 continue
-            parsed = parser.parse_message(raw["text"], message_id=position, log_output=False, validate_sanity=False)
+            # As the copier does: a message that names no instrument belongs to BTCXAU when only BTCXAU trades
+            # are open from that channel, and to nothing when BTCXAU and another instrument both are.
+            kinds = {s.symbol == "BTCXAU" for s in active
+                     if s.provider == (raw.get("provider") or "") and not _done(s)}
+            unnamed = could_be_btcxau_follow_up(raw["text"])
+            options = dict(message_id=position, log_output=False, validate_sanity=False)
+            parsed = parser.parse_message(raw["text"], btcxau_context=unnamed and kinds == {True}, **options)
             if parsed and parsed.get("event_type") == "NEW_SIGNAL":
                 parsed = parser.finalize_signal_sanity(parsed, live_price=step.open, log_output=False)
             if parsed and parsed.get("event_type") == "TRADE_MANAGEMENT":
                 action = str(parsed.get("management_action") or "").replace("ACTION_", "")
                 if action not in ("FULL_CLOSE", "BREAKEVEN", "CANCEL_PENDING", "TP1_HIT_REPLY"):
                     notes.append(f"Message {position} is a follow-up this test does not apply ({action}).")
+                    continue
+                if action == "BREAKEVEN" and not getattr(settings, "CHANNEL_BREAKEVEN_ENABLED", False):
+                    notes.append(f"Message {position}: channel breakeven is ignored, as the copier ignores it.")
+                    continue
+                if unnamed and kinds == {True, False}:
+                    notes.append(f"Message {position}: BTCXAU and another trade are open; not applied.")
                     continue
                 if not manage:
                     continue
@@ -863,6 +894,12 @@ def replay(steps: Sequence[Step], signals: Sequence[dict], settings, costs: Cost
                 notes.append(f"Message {position} is not a new signal; ignored.")
                 continue
             symbol = str(parsed.get("symbol") or "XAUUSD").split(".")[0].upper()
+            if is_btcxau(parsed.get("symbol")):
+                symbol = "BTCXAU"
+                parsed["symbol"] = symbol
+            if (symbol == "BTCXAU") != (step.open < BTCXAU_MAX):
+                notes.append(f"Message {position}: the price file is not {symbol} prices; ignored.")
+                continue
             if symbol not in PIP:
                 notes.append(f"Message {position}: {symbol} replay is not supported; ignored.")
                 continue
@@ -871,19 +908,21 @@ def replay(steps: Sequence[Step], signals: Sequence[dict], settings, costs: Cost
                 notes.append(f"Message {position}: the copier would not enter during the blackout hours.")
                 continue
             atr = atrs[key].read(step.time)
-            signal, refusal = plan_signal(position, raw, step.open, step.spread, atr, settings, costs,
+            signal, refusal = plan_signal(position, raw, step.open, step.spread, atr, settings,
+                                          _costs_for(symbol, costs),
                                           parsed_policies[symbol][0], parsed)
             if signal is None:
                 notes.append(f"Message {position}: the copier would refuse it, {refusal}.")
                 continue
-            signal.events.insert(0, (step.time, f"Signal: {signal.side} {signal.symbol}, ATR {atr:.2f}"))
+            signal.events.insert(0, (step.time, f"Signal: {signal.side} {signal.symbol}, ATR {price_text(atr)}"))
             active.append(signal)
         for signal in active:
             dynamic, lifecycle = parsed_policies[signal.symbol]
+            own = _costs_for(signal.symbol, costs)
             for command in commands.get(signal.number, ()):
-                _follow_up(signal, *command, step, costs, settings)
+                _follow_up(signal, *command, step, own, settings)
             paused = manage and bool(_open_layers(signal)) and guard.paused(signal.symbol, step.spread)
-            advance(signal, step, lambda: atrs[key].read(step.time), dynamic, lifecycle, settings, costs, manage, paused)
+            advance(signal, step, lambda: atrs[key].read(step.time), dynamic, lifecycle, settings, own, manage, paused)
         finished += [s for s in active if _done(s)]
         active = [s for s in active if not _done(s)]
         atrs[key].add(step)  # after use: decisions only ever see completed bars
@@ -892,7 +931,7 @@ def replay(steps: Sequence[Step], signals: Sequence[dict], settings, costs: Cost
         for layer in signal.layers:
             if layer.state == "open":
                 price = last.close + (0.0 if signal.side == "BUY" else last.spread)
-                _close(layer, signal, price, last.time, "END_OF_DATA", costs)
+                _close(layer, signal, price, last.time, "END_OF_DATA", _costs_for(signal.symbol, costs))
             else:
                 layer.state = "cancelled"
         finished.append(signal)
@@ -960,7 +999,7 @@ def diagnostics(rows: Sequence[dict], steps: Sequence[Step]) -> List[Tuple[str, 
     result = [("Closed after reaching 80% of the target, but not the target", str(near)),
               ("Managed stop closed the trade in profit", str(protected)),
               ("Managed stop closed, then the original target was reached first", str(early)),
-              ("Average price given back from the best point", f"{sum(given) / len(given):.2f}" if given else "—")]
+              ("Average price given back from the best point", price_text(sum(given) / len(given)) if given else "—")]
     pairs = [(r["pnl"], r["unmanaged_pnl"]) for r in rows if r["unmanaged_pnl"] is not None]
     if pairs:
         result.append(("Managed result minus original SL/TP result", f"{sum(a - b for a, b in pairs):+.2f}"))

@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
+import mt5_link
 from dashboard.providers import us30_trades
 from typing import Any, Callable, Deque, Dict, List, NamedTuple, Optional, Tuple
 
@@ -265,16 +266,9 @@ class Mt5Source:
 
     def _initialize(self) -> bool:
         path = getattr(self._gateway.config, "MT5_PATH", "") or ""
-        lock = self._gateway.executor._mt5_lock
-        if not lock.acquire(timeout=15):
-            self.error = "MT5 is busy; try again."
-            return False
-        try:
-            ok = bool(self._mt5.initialize(**({"path": path} if path else {})))
-            self.error = "" if ok else f"MT5 initialize failed: {self._mt5.last_error()}"
-            return ok
-        finally:
-            lock.release()
+        # Serialised with the engine's own connect, without holding the trading lock while it waits.
+        ok, self.error = mt5_link.initialize(self._mt5, path)
+        return ok
 
     def disconnect(self, engine_alive: bool = False) -> None:
         if not self.connected:
@@ -293,7 +287,7 @@ class Mt5Source:
     def _call(self, name: str, *args: Any, **kwargs: Any) -> Any:
         """One short call under the trading lock, taken only if trading is not using it."""
         lock = self._gateway.executor._mt5_lock
-        if not lock.acquire(blocking=False):
+        if mt5_link.busy() or not lock.acquire(blocking=False):
             raise _Busy()
         try:
             return getattr(self._mt5, name)(*args, **kwargs)

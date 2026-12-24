@@ -47,3 +47,4 @@ dist/
 .venv-build/
 lot_cap_status.json
 engine_telemetry.json
+!.env.example

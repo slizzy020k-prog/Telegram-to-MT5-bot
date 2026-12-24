@@ -4,8 +4,8 @@ import time
 from types import SimpleNamespace
 
 BUY_TYPES = (0, 2, 4)
-PIP = {"XAUUSD.s": 0.1, "DJ30.s": 1.0, "BTCUSD": 10.0, "BTCXAU": 0.0001}
-DIGITS = {"XAUUSD.s": 2, "DJ30.s": 1, "BTCUSD": 2, "BTCXAU": 5}
+PIP = {"XAUUSD.s": 0.1, "DJ30.r": 1.0, "BTCUSD": 10.0, "BTCXAU": 0.0001}
+DIGITS = {"XAUUSD.s": 2, "DJ30.r": 1, "BTCUSD": 2, "BTCXAU": 5}
 
 
 class FakeBroker:

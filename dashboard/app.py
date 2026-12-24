@@ -12,6 +12,7 @@ from typing import Callable, Optional
 
 import customtkinter as ctk
 
+import mt5_link
 from dashboard import __version__, market as md, models as m, theme as t
 from dashboard.chart import OVERLAYS, Chart, price_text
 from dashboard.controller import CopierController
@@ -440,7 +441,7 @@ class DashboardApp(ProfilesPage, ProvidersPage, StrategyPage, MarketIntelPage, I
         now = time.monotonic()
         if now - self._alerts_at >= 5:
             self._alerts_at = now
-            messages = self.controller.market_alerts()
+            messages = self.controller.poll_market_alerts()
             for message in messages:
                 self.notifier.notify("market", message)
             if messages:
@@ -594,6 +595,8 @@ class DashboardApp(ProfilesPage, ProvidersPage, StrategyPage, MarketIntelPage, I
         if not market.simulated and market.created and time.time() - market.created > 8:
             stale = tuple(replace(q, status=md.STALE) if q.status == md.LIVE_TICK else q for q in market.quotes)
             market = replace(market, quotes=stale, detail="Market data is delayed.")
+        if market.link == md.CONNECTING and market.created and time.time() - market.created > 25:
+            market = replace(market, link=md.ERROR, detail=f"MetaTrader 5 is not answering. {mt5_link.HELP}")
         self.snap, self.market = snap, market
         self._update_values()
         self.paint()

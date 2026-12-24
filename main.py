@@ -4816,7 +4816,7 @@ async def handle_us30_channel_message(event: Any) -> None:
         logger.info(f"[US30] Msg {msg_id} ignored ({action_obj.get('reason')}) | chat={chat_id}")
         return
 
-    us30_sym = str(getattr(config, "US30_SYMBOL", US30_SYMBOL) or "DJ30.s")
+    us30_sym = str(getattr(config, "US30_SYMBOL", US30_SYMBOL) or "DJ30.r")
     _base_us30_lot = float(getattr(config, "US30_ORDER_LOT", US30_ORDER_LOT) or 0.1)
     _auto_us30_lot = bool(getattr(config, "US30_AUTO_LOT_SCALING", US30_AUTO_LOT_SCALING)) and bool(
         getattr(config, "AUTO_ADJUST_LOTS_TO_BALANCE", True)
@@ -4869,7 +4869,7 @@ async def handle_us30_channel_message(event: Any) -> None:
 
 async def _process_us30_oco_tick() -> None:
     """Reconcile US30 OCO pending orders and run Dynamic ATR SL + TP Lift on open US30 positions."""
-    us30_sym = str(getattr(config, "US30_SYMBOL", US30_SYMBOL) or "DJ30.s")
+    us30_sym = str(getattr(config, "US30_SYMBOL", US30_SYMBOL) or "DJ30.r")
     if _us30_state.data.get("pending_orders") or _us30_state.data.get("open_positions"):
         async with _get_us30_lock():
             ev = await _mt5_call(reconcile_us30_oco, executor, _us30_state, symbol=us30_sym)
@@ -5008,7 +5008,7 @@ async def sync_us30_channel_startup(chat_id: Any) -> None:
         if txt:
             today_msgs.append((mid, txt))
 
-    us30_sym = str(getattr(config, "US30_SYMBOL", US30_SYMBOL) or "DJ30.s")
+    us30_sym = str(getattr(config, "US30_SYMBOL", US30_SYMBOL) or "DJ30.r")
     _base_us30_lot = float(getattr(config, "US30_ORDER_LOT", US30_ORDER_LOT) or 0.1)
     _auto_us30_lot = bool(getattr(config, "US30_AUTO_LOT_SCALING", US30_AUTO_LOT_SCALING)) and bool(
         getattr(config, "AUTO_ADJUST_LOTS_TO_BALANCE", True)
