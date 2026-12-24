@@ -55,6 +55,34 @@ def gold_dollar_scale(symbol: Any) -> float:
     return BTCXAU_PIP / 0.10 if is_btcxau(symbol) else 1.0
 
 
+# Broker names for each instrument, in order of preference.
+SYMBOL_VARIANTS = (
+    ("XAUUSD", "XAUUSD.r", "XAUUSD.s", "XAUUSD247", "GOLD"),
+    ("DJ30.r", "DJ30ft.r", "DJ30.s", "DJ30", "US30", "US30.r", "US30.s"),
+    ("BTCUSD", "BTCUSD.r", "BTCUSD.s"),
+    ("BTCXAU", "BTCXAU.r", "XBTXAU"),
+)
+
+
+def symbol_variants(symbol: Any) -> tuple:
+    """The other names this instrument may have, else nothing."""
+    upper = str(symbol or "").upper()
+    for family in SYMBOL_VARIANTS:
+        if any(upper == name.upper() or upper.startswith(name.upper() + ".") for name in family):
+            return family
+    return ()
+
+
+def may_auto_select(info: Any) -> bool:
+    """False for a missing symbol, a `.crp` one, or one the broker has disabled (trade_mode 0)."""
+    if info is None:
+        return False
+    name = getattr(info, "name", "")
+    if isinstance(name, str) and name.lower().endswith(".crp"):
+        return False
+    return getattr(info, "trade_mode", None) != 0
+
+
 def round_price(value: Any) -> float:
     """Two decimals as before; five for BTCXAU-sized prices."""
     number = float(value)

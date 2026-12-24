@@ -123,7 +123,7 @@ class TestStagedMarketEntry:
         res = parse_telegram_message("Sell xauusd now very high risk")
         assert res is not None, "Signal must not be filtered by Gate 2"
         assert res.direction == "SELL"
-        assert res.symbol == "XAUUSD.s"
+        assert res.symbol == config.DEFAULT_SYMBOL == "XAUUSD"
         assert res.is_instant_now is True
         assert res.order_intent == "MARKET"
         assert res.is_zone is False

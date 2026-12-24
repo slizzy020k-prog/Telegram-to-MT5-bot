@@ -51,7 +51,7 @@ class Rig:
         """A new process: state is read back from disk, the broker keeps its orders."""
         self.ex = mt5_executor.MT5Executor(dry_run=False)
         assert self.ex.connect()
-        self.ex.get_atr = lambda symbol, *a, **k: 44 * PIP[symbol]
+        self.ex.get_atr = lambda symbol, *a, **k: 44 * PIP[self.ex.resolve_symbol(symbol)]  # as the real one does
         self.monkeypatch.setattr(main, "executor", self.ex)
         self.monkeypatch.setattr(main, "state_mgr", StateManager(self.path / "state.json"))
         self.monkeypatch.setattr(main, "_us30_state", us30_channel.US30ChannelState(self.path / "us30.json"))

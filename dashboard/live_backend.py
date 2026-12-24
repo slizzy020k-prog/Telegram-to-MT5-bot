@@ -77,6 +77,9 @@ class LiveBackend:
         try:
             engine = self._import_engine()
             self._engine = engine
+            executor = getattr(engine, "executor", None)
+            if executor is not None:
+                executor.require_current_account = not executor.dry_run
             self.logs.attach()
 
             async def runner() -> None:
@@ -245,7 +248,7 @@ class LiveBackend:
                 (k, str(getattr(cfg, k))) for k in _running_keys() if hasattr(cfg, k)
             ),
             detail="DRY RUN: no orders reach MT5." if dry else "" if connected or connecting else
-            f"MT5 is not connected. {mt5_link.HELP}",
+            getattr(executor, "account_refusal", "") or f"MT5 is not connected. {mt5_link.HELP}",
         )
 
     def _signal_rows(self):

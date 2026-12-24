@@ -14,9 +14,9 @@ from typing import Any, Tuple
 
 def _timeout_ms() -> int:
     try:
-        return min(60_000, max(1_000, int(os.getenv("MT5_INIT_TIMEOUT_MS", "10000"))))
+        return min(60_000, max(1_000, int(os.getenv("MT5_INIT_TIMEOUT_MS", "5000"))))
     except ValueError:
-        return 10_000
+        return 5_000
 
 
 _lock = threading.Lock()
@@ -37,7 +37,12 @@ def initialize(module: Any, path: str = "") -> Tuple[bool, str]:
         options = {"timeout": timeout}
         if path:
             options["path"] = path
-        if module.initialize(**options):
+        try:
+            connected = module.initialize(**options)
+        except TypeError:  # a build or stand-in that does not take a time limit
+            options.pop("timeout")
+            connected = module.initialize(**options)
+        if connected:
             return True, ""
         return False, f"Could not connect to MetaTrader 5 ({module.last_error()}). {HELP}"
     finally:

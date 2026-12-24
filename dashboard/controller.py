@@ -52,6 +52,7 @@ class CopierController:
         self._live = live_backend or LiveBackend(self.store, self.logs)
         self._sim = SimBackend(self.logs)
         self._backend = self._sim if simulation else self._live
+        self._attach_market = False
         self._commands: "queue.Queue[Optional[Callable[[], None]]]" = queue.Queue()
         self._refresh = refresh_seconds
         self._snapshot = self._backend.snapshot()
@@ -298,11 +299,17 @@ class CopierController:
                     raise RuntimeError("The MT5 terminal is logged in to a different account from the one "
                                        "configured. Fix this before trading live.")
             self._backend.start()
+            # Live: only the engine connects to MT5. The price monitor attaches once it has.
+            self._attach_market = not self.simulation
 
         self._submit(run)
 
     def stop_engine(self) -> None:
-        self._submit(lambda: self._backend.stop())
+        def run() -> None:
+            self._attach_market = False
+            self._backend.stop()
+
+        self._submit(run)
 
     def toggle_pause(self) -> None:
         def run() -> None:
@@ -509,12 +516,22 @@ class CopierController:
 
         self._commands.put(run)
 
+    def _tick(self) -> None:
+        self._snapshot = snap = self._backend.snapshot()
+        if not self._attach_market:
+            return
+        if snap.mt5 in ("MT5 CONNECTED", "MT5 NOT USED (DRY RUN)"):
+            self._attach_market = False
+            self.market.connect()
+        elif snap.engine == m.STOPPED:
+            self._attach_market = False
+
     def _work(self) -> None:
         while True:
             try:
                 command = self._commands.get(timeout=self._refresh)
             except queue.Empty:
-                command = lambda: setattr(self, "_snapshot", self._backend.snapshot())
+                command = self._tick
             if command is None:
                 return
             try:
