@@ -236,6 +236,7 @@ def test_simulation_never_loads_the_engine_mt5_or_telegram(tmp_path):
         "c = CopierController(simulation=True)\n"
         "for _ in range(20): c.simulate_signal()\n"
         "c.toggle_pause(); c.simulate_signal(); c.stop_engine(); assert c.wait_idle()\n"
+        "c.connect_mt5(); c.select_chart('DJ30', 'H1'); assert c.market.wait_idle(); c.close_market()\n"
         "bad = {'main', 'config', 'mt5_executor', 'MetaTrader5', 'telethon'} & set(sys.modules)\n"
         "assert not bad, bad\n"
     )

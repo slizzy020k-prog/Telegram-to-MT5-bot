@@ -216,7 +216,7 @@ class LiveBackend:
             running_values=tuple(
                 (k, str(getattr(cfg, k))) for k in _running_keys() if hasattr(cfg, k)
             ),
-            detail="DRY RUN: no orders reach MT5, so account figures are unavailable." if dry else "",
+            detail="DRY RUN: no orders reach MT5." if dry else "",
         )
 
     def _signal_rows(self):

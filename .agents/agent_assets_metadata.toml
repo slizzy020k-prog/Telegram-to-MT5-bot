@@ -42,3 +42,31 @@ mtime_ms = 1798079187717
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/0b2e2d33-5508-4efd-a2a1-d9daca5da08b/a5d04284-eb3d-435a-b300-26e07422381c"
 storage_version_token = "1798079198356780"
 content_type = "image/png"
+
+[[outputs]]
+id = "gO151NWJN7OWUsrGTgHjU"
+uri = "file://docs/development/redesign/built-dashboard.png"
+type = "image"
+title = "Built: Dashboard"
+description = "Screenshot of the working app in Simulation at 1920×1200 and 150% scale"
+logical_id = "79cb3f80-bd66-458a-b7fe-f8b02a547022"
+content_hash = "sha256:4c3d72bb3b15036ccb095b9308f59cdac84b2a8213cd90f316e7dfb66daf6522"
+size = 318222
+mtime_ms = 1798080608159
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/79cb3f80-bd66-458a-b7fe-f8b02a547022/976377a8-e3bd-455c-a468-2b86e97c49f3"
+storage_version_token = "1798080615112655"
+content_type = "image/png"
+
+[[outputs]]
+id = "IywQem4MulXoRLH3p_9ZH"
+uri = "file://docs/development/redesign/built-market-watch.png"
+type = "image"
+title = "Built: Market Watch"
+description = "Screenshot of the working chart screen in Simulation"
+logical_id = "0aca59b4-5bd9-4ccc-a401-158249e0567f"
+content_hash = "sha256:3c68885aad14f54c0ed65270ffcb071edb0726d2afe573a834f0ddf8475f2d4a"
+size = 215368
+mtime_ms = 1798080608162
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/0aca59b4-5bd9-4ccc-a401-158249e0567f/786dc231-f741-4860-b600-bc04a65cabb2"
+storage_version_token = "1798080615577348"
+content_type = "image/png"

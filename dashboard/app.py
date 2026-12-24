@@ -1,21 +1,30 @@
-"""CustomTkinter window. Talks only to CopierController."""
+"""CustomTkinter window with a neon canvas. Talks only to CopierController."""
 
 from __future__ import annotations
 
 import queue
+import sys
 import time
+from collections import deque
+from dataclasses import replace
 from tkinter import messagebox
 from typing import Callable, Optional
 
 import customtkinter as ctk
-from PIL import Image, ImageDraw
 
-from dashboard import __version__, models as m, theme as t
+from dashboard import __version__, market as md, models as m, theme as t
+from dashboard.chart import Chart, price_text
 from dashboard.controller import CopierController
+from dashboard.neon import NeonButton, Surface, TextHandle, backdrop, mix
 from dashboard.settings_store import RISK_FIELDS, SYMBOL_FIELDS
 
-PAGES = ("Dashboard", "Channels & Groups", "Symbol Mapping", "Risk Settings", "System Logs")
-COLUMNS = (("TIME", 70), ("CHANNEL", 170), ("SYMBOL", 90), ("TYPE", 60), ("LOT", 55), ("SL / TP", 150), ("STATUS", 90))
+PAGES = ("Dashboard", "Market Watch", "Channels & Groups", "Symbol Mapping", "Risk Settings", "System Logs")
+COLUMNS = (("TIME", .10), ("CHANNEL", .24), ("SYMBOL", .13), ("TYPE", .09), ("LOT", .08), ("SL / TP", .23),
+           ("STATUS", .13))
+QUICK = (("BASE_LAYER_LOTS", "Lot size"), ("ENFORCE_HIGH_RISK_LOT_CAP", "Lot cap"),
+         ("EMERGENCY_CUTOFF_LOSS_PCT", "Max drawdown %"), ("MAGIC_NUMBER", "Magic number"))
+_STATUS_TINT = {md.LIVE_TICK: t.GREEN, md.WAITING: t.AMBER, md.STALE: t.AMBER, md.CLOSED: t.AMBER,
+                md.UNAVAILABLE: t.AMBER, md.OFFLINE: t.DIM}
 
 
 def _money(value: Optional[float], currency: str, signed: bool = False) -> str:
@@ -24,15 +33,9 @@ def _money(value: Optional[float], currency: str, signed: bool = False) -> str:
     return f"{value:{'+' if signed else ''},.2f} {currency}".strip()
 
 
-def _ring(rate: Optional[float], size: int = 64) -> ctk.CTkImage:
-    scale = 4
-    image = Image.new("RGBA", (size * scale, size * scale), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    box = [6 * scale, 6 * scale, (size - 6) * scale, (size - 6) * scale]
-    draw.ellipse(box, outline=t.BORDER, width=8 * scale)
-    if rate:
-        draw.arc(box, -90, -90 + 3.6 * rate, fill=t.GREEN, width=8 * scale)
-    return ctk.CTkImage(image.resize((size * 2, size * 2), Image.LANCZOS), size=(size, size))
+def _button(master, text, command, color=t.BG_2, **kwargs):
+    return ctk.CTkButton(master, text=text, command=command, fg_color=color, hover_color=mix(color, t.CYAN, .25),
+                         border_color=t.BORDER, border_width=1, text_color=t.TEXT, **kwargs)
 
 
 def _label(master, text="", size=13, color=t.TEXT, bold=False, **kwargs):
@@ -40,25 +43,18 @@ def _label(master, text="", size=13, color=t.TEXT, bold=False, **kwargs):
     return ctk.CTkLabel(master, text=text, font=font, text_color=color, **kwargs)
 
 
-def _panel(master, **kwargs):
-    return ctk.CTkFrame(master, fg_color=t.PANEL, border_color=t.BORDER, border_width=1, corner_radius=10, **kwargs)
-
-
-def _button(master, text, command, color=t.BG_2, **kwargs):
-    return ctk.CTkButton(master, text=text, command=command, fg_color=color, hover_color=t.BORDER,
-                         border_color=t.BORDER, border_width=1, text_color=t.TEXT, **kwargs)
-
-
 class LogConsole(ctk.CTkFrame):
-    def __init__(self, master, height: int, searchable: bool = False):
-        super().__init__(master, fg_color=t.PANEL, border_color=t.BORDER, border_width=1, corner_radius=10)
+    def __init__(self, master, searchable: bool = False):
+        super().__init__(master, fg_color=t.CONSOLE, border_color=mix(t.CONSOLE, t.VIOLET, .5), border_width=1,
+                         corner_radius=10, bg_color=t.PANEL_BOTTOM)
+        self.pack_propagate(False)
         self.entries: list = []
         bar = ctk.CTkFrame(self, fg_color="transparent")
-        bar.pack(fill="x", padx=10, pady=(6, 2))
-        _label(bar, "SYSTEM LOG" if searchable else "LIVE TERMINAL", 12, t.MUTED, True).pack(side="left")
-        _button(bar, "Clear display", self.clear, width=100, height=24).pack(side="right")
+        bar.pack(fill="x", padx=10, pady=(5, 0))
+        _label(bar, "SYSTEM LOG" if searchable else "LIVE TERMINAL", 12, t.VIOLET, True).pack(side="left")
+        _button(bar, "Clear display", self.clear, width=100, height=22).pack(side="right")
         self.autoscroll = ctk.BooleanVar(value=True)
-        ctk.CTkCheckBox(bar, text="Auto-scroll", variable=self.autoscroll, fg_color=t.GREEN,
+        ctk.CTkCheckBox(bar, text="Auto-scroll", variable=self.autoscroll, fg_color=t.VIOLET,
                         text_color=t.MUTED, checkbox_width=16, checkbox_height=16).pack(side="right", padx=10)
         self.level = ctk.StringVar(value="ALL")
         self.search = ctk.StringVar()
@@ -70,11 +66,12 @@ class LogConsole(ctk.CTkFrame):
                          border_color=t.BORDER).pack(side="right")
             _label(bar, "Search", 12, t.MUTED).pack(side="right", padx=6)
             self.search.trace_add("write", lambda *_: self.redraw())
-        self.text = ctk.CTkTextbox(self, fg_color=t.CONSOLE, height=height, wrap="word",
+        self.text = ctk.CTkTextbox(self, fg_color=t.CONSOLE, height=40, wrap="word",
                                    font=ctk.CTkFont(family="Consolas", size=12))
-        self.text.pack(fill="both", expand=True, padx=8, pady=(2, 8))
+        self.text.pack(fill="both", expand=True, padx=6, pady=(2, 6))
         for level, color in t.LEVEL_COLORS.items():
             self.text.tag_config(level, foreground=color)
+        self.text.tag_config("stamp", foreground=t.DIM)
         self.text.configure(state="disabled")
 
     def _visible(self, entry) -> bool:
@@ -91,7 +88,8 @@ class LogConsole(ctk.CTkFrame):
         self.text.configure(state="normal")
         for _, created, level, message in entries:
             stamp = time.strftime("%H:%M:%S", time.localtime(created))
-            self.text.insert("end", f"{stamp}  {level:<7}  {message}\n", level)
+            self.text.insert("end", f"{stamp}  ", "stamp")
+            self.text.insert("end", f"{level:<7}  {message}\n", level)
         lines = int(self.text.index("end-1c").split(".")[0])
         if lines > 1200:
             self.text.delete("1.0", f"{lines - 1000}.0")
@@ -111,188 +109,312 @@ class LogConsole(ctk.CTkFrame):
 
 class DashboardApp(ctk.CTk):
     def __init__(self, controller: CopierController, confirm: Optional[Callable[[str, str], bool]] = None,
-                 poll_ms: int = 400):
+                 poll_ms: int = 250):
         ctk.set_appearance_mode("dark")
         super().__init__(fg_color=t.BG)
         self.controller = controller
         self.confirm = confirm or (lambda title, body: messagebox.askyesno(title, body, parent=self))
         self.poll_ms = poll_ms
         self.title("Telegram → MT5 Copier")
-        self.geometry("1200x800")
-        self.minsize(1000, 680)
+        self.k = ctk.ScalingTracker.get_window_scaling(self)
+        screen_w, screen_h = self.winfo_screenwidth() / self.k, self.winfo_screenheight() / self.k
+        self._initial = (int(min(1280, screen_w)), int(min(800, screen_h - 72)))
+        self.geometry("%dx%d" % self._initial)
+        self.minsize(1000, 620)
+        if sys.platform == "win32" and screen_w <= 1400:
+            self.after(250, lambda: self.state("zoomed"))
         self._log_seq = 0
         self._seen: dict = {}
+        self._regions: dict = {}
+        self._size = None
         self._closing = False
-        self.current_page = ""
-        self.pages: dict = {}
-        self.nav: dict = {}
-        self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(1, weight=1)
-        self._build_header()
-        self._build_sidebar()
-        body = ctk.CTkFrame(self, fg_color=t.BG)
-        body.grid(row=1, column=1, sticky="nsew", padx=12, pady=10)
-        body.grid_rowconfigure(0, weight=1)
-        body.grid_columnconfigure(0, weight=1)
-        for name, build in zip(PAGES, (self._build_dashboard, self._build_channels, self._build_symbols,
-                                       self._build_risk, self._build_logs)):
-            page = ctk.CTkFrame(body, fg_color=t.BG)
-            page.grid(row=0, column=0, sticky="nsew")
-            self.pages[name] = page
-            build(page)
-        self.show_page("Dashboard")
+        self._scroll = {"signals": 0, "positions": 0}
+        self._flash: dict = {}
+        self._gauge = 0.0
+        self._history = deque(maxlen=240)
+        self.current_page = "Dashboard"
+        self.snap = controller.get_dashboard_snapshot()
+        self.market = controller.get_market_snapshot()
+
+        self.canvas = Surface(self, self.k)
+        self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        self.chart = Chart(self.canvas)
+        self._build_widgets()
+        self._hover_boxes: list = []
+        self.canvas.bind("<Motion>", self._hover_cards, add="+")
+        self.canvas.bind("<Configure>", self._configured, add="+")
+        self.canvas.bind_all("<MouseWheel>", lambda e: self._table_wheel(e, -1 if e.delta > 0 else 1), add="+")
+        self.canvas.bind_all("<Button-4>", lambda e: self._table_wheel(e, -1), add="+")
+        self.canvas.bind_all("<Button-5>", lambda e: self._table_wheel(e, 1), add="+")
         self.protocol("WM_DELETE_WINDOW", self.close)
+        self.layout()
         self._poll()
+        self._pulse(False)
 
-    # -- layout -----------------------------------------------------------
-    def _build_header(self):
-        header = ctk.CTkFrame(self, fg_color=t.BG_2, corner_radius=0, height=56)
-        header.grid(row=0, column=0, columnspan=2, sticky="ew")
-        _label(header, "◆", 22, t.GREEN, True).pack(side="left", padx=(16, 8), pady=12)
-        _label(header, "TELEGRAM → MT5 COPIER", 17, bold=True).pack(side="left")
-        _label(header, f"v{__version__}", 11, t.MUTED).pack(side="right", padx=14)
-        self.mt5_badge = _label(header, "", 11, bold=True, fg_color=t.PANEL, corner_radius=8, padx=8)
-        self.mt5_badge.pack(side="right", padx=4)
-        self.tg_badge = _label(header, "", 11, bold=True, fg_color=t.PANEL, corner_radius=8, padx=8)
-        self.tg_badge.pack(side="right", padx=4)
-        self.simulate_button = _button(header, "SIMULATE SIGNAL", self.controller.simulate_signal, width=140)
-        self.simulate_button.pack(side="right", padx=10)
+    # -- widgets (created once, positioned by layout) -------------------------
+    def _build_widgets(self):
+        c = self.canvas
+        self.kpi = {key: (TextHandle("—"), TextHandle()) for key in ("balance", "pl", "signals")}
+        self.detail = TextHandle(color=t.AMBER)
+        self.nav = {name: NeonButton(c, name, lambda n=name: self.show_page(n), size=12, icon=i)
+                    for i, name in enumerate(PAGES)}
+        self.status_button = NeonButton(c, "ENGINE STOPPED", self.toggle_engine, t.RED, 12)
+        self.mt5_button = NeonButton(c, "CONNECT MT5", self.toggle_mt5, t.CYAN)
+        self.quick_button = NeonButton(c, "Edit risk settings", lambda: self.show_page("Risk Settings"), t.VIOLET)
+        self.simulate_button = NeonButton(c, "SIMULATE SIGNAL", self.controller.simulate_signal, t.VIOLET, 10)
+        self.stop_button = NeonButton(c, "■ STOP ENGINE", self.stop_engine, t.RED, 10)
+        self.pause_button = NeonButton(c, "PAUSE PARSING", self.controller.toggle_pause, t.AMBER, 10)
+        self.instrument_buttons = {
+            i.key: NeonButton(c, i.key, lambda k=i.key: self.select_chart(key=k), size=13) for i in md.INSTRUMENTS}
+        self.timeframe_buttons = {
+            tf: NeonButton(c, tf, lambda v=tf: self.select_chart(timeframe=v), size=10) for tf in md.TIMEFRAMES}
+        self.chart_mode_button = NeonButton(c, "Candles", self.toggle_chart_mode, t.VIOLET, 10)
+        self.zoom_in_button = NeonButton(c, "+", lambda: self.chart.zoom(-1), size=13)
+        self.zoom_out_button = NeonButton(c, "−", lambda: self.chart.zoom(1), size=13)
+        self.latest_button = NeonButton(c, "Latest", self.chart.latest, size=10)
+        self.refresh_button = NeonButton(c, "500 ms", self.cycle_refresh, size=10)
+        self._buttons = [*self.nav.values(), self.status_button, self.mt5_button, self.quick_button,
+                         self.simulate_button, self.stop_button, self.pause_button,
+                         *self.instrument_buttons.values(), *self.timeframe_buttons.values(),
+                         self.chart_mode_button, self.zoom_in_button, self.zoom_out_button, self.latest_button,
+                         self.refresh_button]
+        live = "Dry run" if self.controller.store.is_dry_run() else "Live"
+        self.live_label = live
         self.mode_switch = ctk.CTkSegmentedButton(
-            header, values=["Simulation", "Copier"], selected_color=t.GREEN, selected_hover_color=t.GREEN,
+            self, values=["Simulation", live], selected_color=t.VIOLET, selected_hover_color=t.VIOLET,
+            fg_color=t.WELL, unselected_color=t.WELL, bg_color=t.BG_2, width=190, height=30, corner_radius=14,
+            dynamic_resizing=False,
             command=lambda v: self.controller.set_simulation(v == "Simulation"))
-        self.mode_switch.pack(side="right", padx=6)
-        self.mode_switch.set("Simulation" if self.controller.simulation else "Copier")
+        self.mode_switch.set("Simulation" if self.controller.simulation else live)
 
-    def _build_sidebar(self):
-        side = ctk.CTkFrame(self, fg_color=t.BG_2, corner_radius=0, width=220)
-        side.grid(row=1, column=0, sticky="ns")
-        side.pack_propagate(False)
-        for name in PAGES:
-            row = ctk.CTkFrame(side, fg_color="transparent")
-            row.pack(fill="x", pady=1)
-            bar = ctk.CTkFrame(row, width=4, height=34, fg_color=t.BG_2, corner_radius=0)
-            bar.pack(side="left")
-            button = ctk.CTkButton(row, text=name, anchor="w", fg_color="transparent", hover_color=t.PANEL,
-                                   text_color=t.MUTED, height=34, command=lambda n=name: self.show_page(n))
-            button.pack(side="left", fill="x", expand=True, padx=(4, 8))
-            self.nav[name] = (bar, button)
-        self.status_button = ctk.CTkButton(side, text="", height=44, command=self.toggle_engine,
-                                           font=ctk.CTkFont(size=13, weight="bold"))
-        self.status_button.pack(side="bottom", fill="x", padx=10, pady=12)
-        card = _panel(side)
-        card.pack(side="bottom", fill="x", padx=10)
-        _label(card, "QUICK CONTROLS", 11, t.MUTED, True).pack(anchor="w", padx=10, pady=(8, 2))
-        self.quick = {}
-        for key, name in (("BASE_LAYER_LOTS", "Lot size"), ("ENFORCE_HIGH_RISK_LOT_CAP", "Lot cap"),
-                          ("EMERGENCY_CUTOFF_LOSS_PCT", "Max drawdown %"), ("MAGIC_NUMBER", "Magic number")):
-            _label(card, name, 11, t.MUTED).pack(anchor="w", padx=10)
-            self.quick[key] = _label(card, "—", 12)
-            self.quick[key].pack(anchor="w", padx=10)
-        _button(card, "Edit risk settings", lambda: self.show_page("Risk Settings"), height=26).pack(
-            fill="x", padx=10, pady=8)
-        self._refresh_quick()
+        self.console = LogConsole(self)
+        self.log_view = LogConsole(self, searchable=True)
+        self.channel_frame = ctk.CTkScrollableFrame(self, fg_color=t.PANEL, bg_color=t.PANEL)
+        self.symbol_frame, self.symbol_vars, self.symbol_running = self._form(SYMBOL_FIELDS)
+        self.risk_frame, self.risk_vars, self.risk_running = self._form(RISK_FIELDS)
+        self.form_bars = {}
+        for page, variables in (("Symbol Mapping", self.symbol_vars), ("Risk Settings", self.risk_vars)):
+            bar = ctk.CTkFrame(self, fg_color=t.PANEL, bg_color=t.PANEL)
+            _button(bar, "Save changes", lambda v=variables: self.save(v), mix(t.PANEL, t.GREEN, .3),
+                    width=150, height=32).pack(side="left")
+            _button(bar, "Reload saved values", lambda v=variables: self.reload(v), width=170,
+                    height=32).pack(side="left", padx=8)
+            self.form_bars[page] = bar
 
-    def _build_dashboard(self, page):
-        page.grid_columnconfigure((0, 1, 2), weight=1, uniform="kpi")
-        page.grid_rowconfigure(2, weight=1)
-        self.kpi = {}
-        for column, (key, title) in enumerate((("balance", "ACCOUNT BALANCE"), ("pl", "OPEN P/L"),
-                                               ("signals", "SIGNALS TODAY"))):
-            card = _panel(page, height=112)
-            card.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 8, 0))
-            if key == "signals":
-                self.ring = _label(card, "")
-                self.ring.pack(side="right", padx=12)
-            _label(card, title, 11, t.MUTED, True).pack(anchor="w", padx=14, pady=(12, 0))
-            value = _label(card, "—", 24, bold=True)
-            value.pack(anchor="w", padx=14)
-            sub = _label(card, "", 11, t.MUTED)
-            sub.pack(anchor="w", padx=14, pady=(0, 10))
-            self.kpi[key] = (value, sub)
-        self.detail = _label(page, "", 12, t.AMBER, anchor="w", wraplength=900, justify="left")
-        self.detail.grid(row=1, column=0, columnspan=3, sticky="ew", pady=2)
-
-        table = _panel(page)
-        table.grid(row=2, column=0, columnspan=3, sticky="nsew")
-        bar = ctk.CTkFrame(table, fg_color="transparent")
-        bar.pack(fill="x", padx=10, pady=8)
-        _label(bar, "LIVE SIGNAL EXECUTIONS", 13, bold=True).pack(side="left")
-        self.pause_button = _button(bar, "PAUSE PARSING", self.controller.toggle_pause, width=150)
-        self.pause_button.pack(side="right")
-        self.stop_button = _button(bar, "STOP ENGINE", self.stop_engine, width=120)
-        self.stop_button.pack(side="right", padx=8)
-        head = ctk.CTkFrame(table, fg_color=t.BG_2)
-        head.pack(fill="x", padx=8)
-        for name, width in COLUMNS:
-            _label(head, name, 11, t.MUTED, True, width=width, anchor="w").pack(side="left", padx=4)
-        self.rows_frame = ctk.CTkScrollableFrame(table, fg_color="transparent", height=140)
-        self.rows_frame.pack(fill="both", expand=True, padx=2, pady=(2, 6))
-        self.console = LogConsole(page, height=130)
-        self.console.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
-
-    def _build_channels(self, page):
-        _label(page, "Channels & Groups", 18, bold=True).pack(anchor="w")
-        _label(page, "Switching a channel off blocks NEW orders from it. Its open trades are still managed. "
-                     "The command-line copier ignores these switches. Per-channel risk multipliers are not "
-                     "supported by the copier.", 12, t.MUTED, wraplength=860, justify="left").pack(anchor="w", pady=6)
-        self.channel_frame = ctk.CTkScrollableFrame(page, fg_color=t.PANEL)
-        self.channel_frame.pack(fill="both", expand=True)
-
-    def _form(self, page, fields):
-        """A form over `.env` values. Returns {key: StringVar}."""
-        frame = ctk.CTkScrollableFrame(page, fg_color=t.PANEL)
-        frame.pack(fill="both", expand=True, pady=6)
+    def _form(self, fields):
+        """A form over `.env` values. Returns (frame, {key: StringVar}, {key: label})."""
+        frame = ctk.CTkScrollableFrame(self, fg_color=t.PANEL, bg_color=t.PANEL)
         variables, running = {}, {}
         values = self.controller.store.values()
         for row, field in enumerate(fields):
-            _label(frame, field.label, 12).grid(row=row, column=0, sticky="w", padx=12, pady=5)
+            _label(frame, field.label, 13).grid(row=row, column=0, sticky="w", padx=12, pady=6)
             var = ctk.StringVar(value=values[field.key])
             if field.kind == "bool":
                 ctk.CTkSwitch(frame, text="", variable=var, onvalue="true", offvalue="false",
                               progress_color=t.GREEN).grid(row=row, column=1, sticky="w")
             else:
-                ctk.CTkEntry(frame, textvariable=var, width=230, fg_color=t.BG_2,
-                             border_color=t.BORDER).grid(row=row, column=1, sticky="w")
+                ctk.CTkEntry(frame, textvariable=var, width=240, fg_color=t.WELL,
+                             border_color=mix(t.PANEL, t.CYAN, .35)).grid(row=row, column=1, sticky="w")
             running[field.key] = _label(frame, "", 11, t.MUTED)
             running[field.key].grid(row=row, column=2, sticky="w", padx=12)
             variables[field.key] = var
-        return variables, running
+        return frame, variables, running
 
-    def _form_buttons(self, page, save, reload):
-        bar = ctk.CTkFrame(page, fg_color="transparent")
-        bar.pack(fill="x")
-        _button(bar, "Save changes", save, t.GREEN, width=140).pack(side="left")
-        _button(bar, "Reload saved values", reload, width=160).pack(side="left", padx=8)
+    def _place(self, widget, x, y, w, h):
+        widget.configure(width=max(20, int(w)), height=max(20, int(h)))
+        widget.place(x=int(x), y=int(y))
 
-    def _build_symbols(self, page):
-        _label(page, "Symbol Mapping", 18, bold=True).pack(anchor="w")
-        _label(page, "Telegram instrument → your broker's MT5 symbol. The copier supports exactly these three "
-                     "mappings, so rows cannot be added or removed.", 12, t.MUTED).pack(anchor="w", pady=4)
-        self.symbol_vars, self.symbol_running = self._form(page, SYMBOL_FIELDS)
-        self._form_buttons(page, lambda: self.save(self.symbol_vars), lambda: self.reload(self.symbol_vars))
+    # -- layout ---------------------------------------------------------------
+    def _configured(self, event):
+        size = (event.width, event.height)
+        if size != self._size and event.width > 200:
+            self._size = size
+            if getattr(self, "_relayout", None):
+                self.after_cancel(self._relayout)
+            self._relayout = self.after(60, self.layout)
 
-    def _build_risk(self, page):
-        _label(page, "Risk Settings", 18, bold=True).pack(anchor="w")
-        _label(page, "Saved to .env after a backup; applied the next time the app starts. Telegram commands can "
-                     "change running values without changing .env. Magic number and DRY_RUN are read-only here.",
-               12, t.MUTED, wraplength=860, justify="left").pack(anchor="w", pady=4)
-        self.risk_vars, self.risk_running = self._form(page, RISK_FIELDS)
-        self._form_buttons(page, lambda: self.save(self.risk_vars), lambda: self.reload(self.risk_vars))
+    def _dimensions(self):
+        if self._size:
+            return self._size[0] / self.k, self._size[1] / self.k
+        return self._initial
 
-    def _build_logs(self, page):
-        page.grid_columnconfigure(0, weight=1)
-        page.grid_rowconfigure(0, weight=1)
-        self.log_view = LogConsole(page, height=500, searchable=True)
-        self.log_view.grid(row=0, column=0, sticky="nsew")
+    def layout(self):
+        """Rebuild the static layer for the current page and window size."""
+        self._relayout = None
+        c = self.canvas
+        W, H = self.W, self.H = self._dimensions()
+        for button in self._buttons:
+            button.box = None
+        c.delete("all")
+        self._hover_boxes = []
+        self.chart.box = None
+        self.chart.reset_view()
+        self._regions.clear()
+        for widget in (self.console, self.log_view, self.channel_frame, self.symbol_frame, self.risk_frame,
+                       *self.form_bars.values()):
+            widget.place_forget()
+        pixels = (max(1, int(W * self.k)), max(1, int(H * self.k)))
+        c.create_image(0, 0, image=c.photo(("backdrop", pixels), backdrop(*pixels)), anchor="nw")
+        self._draw_chrome(W, H)
+        {"Dashboard": self._layout_dashboard, "Market Watch": self._layout_market,
+         "Channels & Groups": self._layout_channels, "Symbol Mapping": self._layout_form,
+         "Risk Settings": self._layout_form, "System Logs": self._layout_logs}[self.current_page](
+            202, 70, W - 12, H - 12)
+        self.paint()
 
-    # -- actions ----------------------------------------------------------
+    def _draw_chrome(self, W, H):
+        c = self.canvas
+        c.create_rectangle(0, 0, W * self.k, 58 * self.k, fill=t.BG_2, outline="")
+        for x0, x1, color in ((0, W / 3, t.CYAN), (W / 3, W * 2 / 3, t.VIOLET), (W * 2 / 3, W, t.MAGENTA)):
+            c.neon_line([(x0, 58), (x1, 58)], color, 1.2)
+        hexagon = [(45, 29), (37.5, 42), (22.5, 42), (15, 29), (22.5, 16), (37.5, 16), (45, 29)]
+        c.neon_line(hexagon, t.CYAN, 2)
+        c.neon_line([(23, 35), (29, 27), (32, 32), (38, 23)], t.GREEN, 2)
+        first = c.glow_text(54, 11, "TELEGRAM", 16, t.TEXT, t.CYAN)
+        end = c.bbox(first)[2] / self.k - 6
+        c.neon_line([(end, 22), (end + 14, 22)], t.CYAN, 1.6)
+        c.neon_line([(end + 9, 18), (end + 14, 22), (end + 9, 26)], t.CYAN, 1.6)
+        c.glow_text(end + 18, 11, "MT5", 16, t.TEXT, t.CYAN)
+        c.text(55, 34, "C O P I E R   T E R M I N A L", 8.5, t.CYAN, True)
+        c.create_rectangle(0, 59 * self.k, 190 * self.k, H * self.k, fill=t.BG_2, outline="")
+        c.seg([(190, 59), (190, H)], mix(t.BG, t.VIOLET, .6))
+        for i, name in enumerate(PAGES):
+            y = 68 + i * 38
+            button = self.nav[name]
+            button.accent = t.CYAN if name == self.current_page else t.DIM
+            button.draw((12, y, 178, y + 32))
+            if name == self.current_page:
+                c.neon_line([(12, y + 7), (12, y + 25)], t.CYAN, 3)
+        compact = H < 730
+        top = 300 if compact else 330
+        bottom = min(H - 114, top + 26 + 4 * 31 + 40)
+        c.panel((10, top, 180, bottom), t.VIOLET, glow=60)
+        c.text(22, top + 9, "QUICK CONTROLS", 9.5, t.VIOLET, True)
+        step = min(31, (bottom - top - 58) / 4)
+        self._quick_at = (top + 26, step)
+        self.quick_button.draw((20, bottom - 32, 170, bottom - 8))
+        self.mt5_button.draw((10, H - 104, 180, H - 74))
+        self.status_button.draw((10, H - 66, 180, H - 10))
+
+    def _layout_dashboard(self, x0, y0, x1, y1):
+        c = self.canvas
+        compact = self.H < 730
+        width = (x1 - x0 - 20) / 3
+        self._kpi_boxes = [(x0 + i * (width + 10), y0, x0 + i * (width + 10) + width, y0 + 104) for i in range(3)]
+        for i, (box, accent) in enumerate(zip(self._kpi_boxes, (t.CYAN, t.GREEN, t.VIOLET))):
+            c.panel(box, accent, 14, 130)
+            c.text(box[0] + 16, box[1] + 11, ("ACCOUNT BALANCE", "FLOATING P/L", "SIGNALS TODAY")[i], 9.5,
+                   t.MUTED, True)
+            outline = c.round_rect((box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2), 16, outline="", width=2)
+            self._hover_boxes.append((box, outline, accent))
+        c.text(x0 + 2, y0 + 116, "MARKET WATCH", 11, t.TEXT, True)
+        card_top, card_h = y0 + 134, 126 if compact else 166
+        card_w = (x1 - x0 - 30) / 4
+        self._card_boxes = [(x0 + i * (card_w + 10), card_top, x0 + i * (card_w + 10) + card_w, card_top + card_h)
+                            for i in range(4)]
+        terminal_h = max(108, min(170, self.H * .19))
+        table = self._table_box = (x0, card_top + card_h + 12, x1, y1 - terminal_h - 10)
+        c.panel(table, t.CYAN)
+        c.text(x0 + 16, table[1] + 12, "LIVE SIGNAL EXECUTIONS", 11.5, t.TEXT, True)
+        self.pause_button.draw((x1 - 134, table[1] + 7, x1 - 10, table[1] + 33))
+        self.stop_button.draw((x1 - 254, table[1] + 7, x1 - 142, table[1] + 33))
+        self.simulate_button.draw((x1 - 396, table[1] + 7, x1 - 262, table[1] + 33))
+        c.round_rect((x0 + 10, table[1] + 40, x1 - 10, table[1] + 62), 6, "#111D3B")
+        x = x0 + 18
+        for name, share in COLUMNS:
+            c.text(x, table[1] + 51, name, 9.5, t.CYAN, True, anchor="w")
+            x += share * (x1 - x0 - 30)
+        self._place(self.console, x0, y1 - terminal_h, x1 - x0, terminal_h)
+
+    def _hover_cards(self, event):
+        x, y = event.x / self.k, event.y / self.k
+        for box, item, accent in self._hover_boxes:
+            inside = box[0] <= x <= box[2] and box[1] <= y <= box[3]
+            self.canvas.itemconfigure(item, outline=mix(t.BG, accent, .7) if inside else "")
+
+    def _layout_market(self, x0, y0, x1, y1):
+        c = self.canvas
+        width = (x1 - x0 - 30) / 4
+        self._tab_boxes = {i.key: (x0 + n * (width + 10), y0, x0 + n * (width + 10) + width, y0 + 50)
+                           for n, i in enumerate(md.INSTRUMENTS)}
+        table_h = max(118, min(176, self.H * .2))
+        side = 236 if self.W < 1150 else 264
+        chart = self._chart_panel = (x0, y0 + 60, x1 - side - 12, y1 - table_h - 10)
+        self._stats_box = (x1 - side, y0 + 60, x1, y1 - table_h - 10)
+        self._positions_box = (x0, y1 - table_h, x1, y1)
+        c.panel(chart, t.CYAN, top="#0E1730", bottom="#060A17")
+        c.panel(self._stats_box, t.VIOLET)
+        c.panel(self._positions_box, t.CYAN)
+        x, y = chart[0] + 10, chart[1] + 9
+        narrow = chart[2] - chart[0] < 620
+        step = 32 if narrow else 40
+        for button in self.timeframe_buttons.values():
+            button.draw((x, y, x + step - 4, y + 24))
+            x += step
+        x += 8
+        for button, w in ((self.chart_mode_button, 62 if narrow else 74), (self.zoom_out_button, 26),
+                          (self.zoom_in_button, 26), (self.latest_button, 46 if narrow else 58),
+                          (self.refresh_button, 52 if narrow else 66)):
+            button.draw((x, y, x + w, y + 24))
+            x += w + 4
+        self._chart_box = (chart[0] + 14, chart[1] + 42, chart[2] - 8, chart[3] - 8)
+
+    def _layout_channels(self, x0, y0, x1, y1):
+        self.canvas.panel((x0, y0, x1, y1), t.CYAN, top=t.PANEL, bottom=t.PANEL)
+        self.canvas.text(x0 + 18, y0 + 14, "Channels & Groups", 18, bold=True)
+        self.canvas.create_text(
+            (x0 + 18) * self.k, (y0 + 44) * self.k, anchor="nw", fill=t.MUTED, font=self.canvas.font(12),
+            width=(x1 - x0 - 36) * self.k,
+            text="Switching a channel off blocks NEW orders from it. Its open trades are still managed. The "
+                 "command-line copier ignores these switches. Per-channel risk multipliers are not supported.")
+        self._place(self.channel_frame, x0 + 12, y0 + 86, x1 - x0 - 48, y1 - y0 - 100)
+
+    def _layout_form(self, x0, y0, x1, y1):
+        symbols = self.current_page == "Symbol Mapping"
+        self.canvas.panel((x0, y0, x1, y1), t.VIOLET if symbols else t.MAGENTA, top=t.PANEL, bottom=t.PANEL)
+        self.canvas.text(x0 + 18, y0 + 14, self.current_page, 18, bold=True)
+        note = ("Instrument → your broker's MT5 symbol. BTCXAU is only shown in Market Watch; the copier does not "
+                "trade it." if symbols else
+                "Saved to .env after a backup; applied the next time the app starts. Telegram commands can change "
+                "running values without changing .env. Magic number and DRY_RUN are read-only here.")
+        self.canvas.create_text((x0 + 18) * self.k, (y0 + 44) * self.k, anchor="nw", fill=t.MUTED,
+                                font=self.canvas.font(12), width=(x1 - x0 - 36) * self.k, text=note)
+        self._place(self.symbol_frame if symbols else self.risk_frame, x0 + 12, y0 + 84, x1 - x0 - 48,
+                    y1 - y0 - 146)
+        self.form_bars[self.current_page].place(x=int(x0 + 18), y=int(y1 - 48))
+
+    def _layout_logs(self, x0, y0, x1, y1):
+        self.canvas.panel((x0, y0, x1, y1), t.VIOLET)
+        self._place(self.log_view, x0 + 8, y0 + 8, x1 - x0 - 16, y1 - y0 - 16)
+
+    # -- actions --------------------------------------------------------------
     def show_page(self, name: str) -> None:
-        self.current_page = name
-        self.pages[name].tkraise()
-        for page, (bar, button) in self.nav.items():
-            on = page == name
-            bar.configure(fg_color=t.GREEN if on else t.BG_2)
-            button.configure(fg_color=t.ACTIVE_NAV if on else "transparent", text_color=t.TEXT if on else t.MUTED)
+        if name != self.current_page:
+            self.current_page = name
+            self.layout()
+
+    def select_chart(self, key: Optional[str] = None, timeframe: Optional[str] = None) -> None:
+        key = key or self.controller.market.chart_key
+        timeframe = timeframe or self.controller.market.timeframe
+        self.chart.reset_view()
+        self._scroll["positions"] = 0
+        self.controller.select_chart(key, timeframe)
+
+    def toggle_chart_mode(self) -> None:
+        self.chart.mode = "line" if self.chart.mode == "candles" else "candles"
+        self.chart_mode_button.configure(text=self.chart.mode.title())
+        self.chart.redraw()
+
+    def cycle_refresh(self) -> None:
+        choices = md.REFRESH_CHOICES
+        current = self.controller.market.refresh_ms
+        self.controller.set_refresh_ms(choices[(choices.index(current) + 1) % len(choices)])
+
+    def toggle_mt5(self) -> None:
+        if self.market.link in (md.DISCONNECTED, md.ERROR):
+            self.controller.connect_mt5()
+        else:
+            self.controller.disconnect_mt5()
 
     def toggle_engine(self) -> None:
         if self.controller.engine_alive or (self.controller.simulation
@@ -307,12 +429,14 @@ class DashboardApp(ctk.CTk):
                                                      "MT5 account from incoming signals.")
             if not self.confirm(title, body):
                 return
+            self.controller.connect_mt5()
         self.controller.start_engine()
 
     def stop_engine(self) -> None:
         if self.controller.simulation or self.confirm(
                 "Stop engine", "Stop the copier? Open positions and pending orders stay at the broker, but "
-                               "trailing stops and channel commands stop being managed."):
+                               "trailing stops, breakeven and channel commands STOP being managed.\n\nTo block only "
+                               "new trades, choose No and use Pause parsing."):
             self.controller.stop_engine()
 
     def save(self, variables) -> None:
@@ -340,9 +464,23 @@ class DashboardApp(ctk.CTk):
         if self.controller.engine_alive and time.monotonic() < deadline:
             self.after(100, self._finish_close, deadline)
             return
+        self.controller.close_market()
+        for pending in self.tk.splitlist(self.tk.call("after", "info")):
+            self.tk.call("after", "cancel", pending)
         self.destroy()
 
-    # -- refresh ----------------------------------------------------------
+    def _table_wheel(self, event, direction):
+        if event.widget is not self.canvas:
+            return
+        name = {"Dashboard": "signals", "Market Watch": "positions"}.get(self.current_page)
+        box = {"signals": "_table_box", "positions": "_positions_box"}.get(name)
+        if box:
+            x0, y0, x1, y1 = getattr(self, box)
+            if x0 <= event.x / self.k <= x1 and y0 <= event.y / self.k <= y1:
+                self._scroll[name] = max(0, self._scroll[name] + direction)
+                self.paint()
+
+    # -- refresh --------------------------------------------------------------
     def _poll(self) -> None:
         if self._closing:
             return
@@ -366,79 +504,445 @@ class DashboardApp(ctk.CTk):
                 kind, text = self.controller.events.get_nowait()
             except queue.Empty:
                 break
-            self._refresh_quick()
+            self._regions.pop("quick", None)
             (messagebox.showerror if kind == "error" else messagebox.showinfo)("Copier", text, parent=self)
-        self.render(self.controller.get_dashboard_snapshot())
+        self.render(self.controller.get_dashboard_snapshot(), self.controller.get_market_snapshot())
 
-    def render(self, snap: m.Snapshot) -> None:
-        if not self._changed("snapshot", snap):
-            return
+    def render(self, snap: m.Snapshot, market: Optional[md.MarketSnapshot] = None) -> None:
+        market = market or self.controller.get_market_snapshot()
+        if not market.simulated and market.created and time.time() - market.created > 8:
+            stale = tuple(replace(q, status=md.STALE) if q.status == md.LIVE_TICK else q for q in market.quotes)
+            market = replace(market, quotes=stale, detail="Market data is delayed.")
+        self.snap, self.market = snap, market
+        self._update_values()
+        self.paint()
+
+    def _account_view(self):
+        """(currency, balance, floating, equity, credit, realised, transfers, open count) or Nones."""
+        snap, market = self.snap, self.market
+        if snap.mode == m.SIMULATION:
+            floating = round(sum(p.profit for p in market.positions or ()), 2) if market.simulated else snap.open_pl
+            balance = snap.balance
+            equity = None if balance is None else balance + (floating or 0)
+            return ("SIM", balance, floating, equity, 0.0, None, None,
+                    len(market.positions or ()) if market.simulated else snap.active_trades)
+        account = None if market.simulated else market.account
+        if account and market.link == md.CONNECTED:
+            return (account.currency, account.balance, account.floating, account.equity, account.credit,
+                    account.realised_today, account.transfers_today, len(market.positions or ()))
+        return (snap.currency, snap.balance, snap.open_pl, None, None, None, None, snap.active_trades)
+
+    def _update_values(self) -> None:
+        snap = self.snap
+        currency, balance, floating, equity, credit, realised, transfers, count = self._account_view()
         sim = snap.mode == m.SIMULATION
-        good = lambda text: t.GREEN if text.endswith(" CONNECTED") else t.RED if "DISCONNECTED" in text else t.AMBER
-        self.tg_badge.configure(text=snap.telegram, text_color=good(snap.telegram))
-        self.mt5_badge.configure(text=snap.mt5, text_color=good(snap.mt5))
-        self.simulate_button.configure(state="normal" if sim else "disabled")
-        self.mode_switch.set("Simulation" if sim else "Copier")
-
-        short = "SIMULATION" if sim else snap.mode
-        action = "click to start" if snap.engine in (m.STOPPED, m.ERROR) else "click to stop"
-        color = {m.RUNNING: t.GREEN, m.PAUSED: t.AMBER, m.STARTING: t.AMBER, m.STOPPING: t.AMBER}.get(snap.engine, t.RED)
-        self.status_button.configure(text=f"{snap.engine}\n{short} · {action}", fg_color=color, hover_color=color,
-                                     text_color=t.BG if color != t.RED else t.TEXT)
-        self.pause_button.configure(text="RESUME PARSING" if snap.paused else "PAUSE PARSING")
-        self.stop_button.configure(state="disabled" if snap.engine in (m.STOPPED, m.ERROR) else "normal")
-
-        banner = f"SIMULATION — {snap.detail}" if sim else snap.detail
-        if snap.mode == m.LIVE and not banner:
-            banner = "LIVE: signals place real orders while the engine is running."
-        self.detail.configure(text=banner, text_color=t.RED if snap.engine in (m.ERROR, m.HALTED) else t.AMBER)
-
         value, sub = self.kpi["balance"]
-        value.configure(text=_money(snap.balance, snap.currency))
-        sub.configure(text="Today's realised change unavailable" if snap.day_pct is None
-                      else f"{snap.day_pct:+.2f}% realised today" + (" (simulated)" if sim else ""))
+        value.configure(text=_money(balance, currency))
+        if equity is None:
+            sub.configure(text="Connect MT5 to see the broker account")
+        else:
+            sub.configure(text=f"Equity {equity:,.2f}  ·  Credit {credit:,.2f}" + ("  · simulated" if sim else ""))
         value, sub = self.kpi["pl"]
-        value.configure(text=_money(snap.open_pl, snap.currency, signed=True),
-                        text_color=t.TEXT if not snap.open_pl else t.GREEN if snap.open_pl > 0 else t.RED)
-        sub.configure(text="Active trades unavailable" if snap.active_trades is None
-                      else f"{snap.active_trades} active trade(s)")
+        value.configure(text=_money(floating, currency, signed=True),
+                        text_color=t.TEXT if not floating else t.GREEN if floating > 0 else t.RED)
+        parts = [] if count is None else [f"{count} open"]
+        if sim and snap.day_pct is not None:
+            parts.append(f"{snap.day_pct:+.2f}% realised today")
+        if realised is not None:
+            parts.append(f"realised today {realised:+,.2f}")
+        if transfers:
+            parts.append(f"deposits/withdrawals {transfers:+,.2f}")
+        sub.configure(text="  ·  ".join(parts) or "Positions unavailable")
         value, sub = self.kpi["signals"]
         value.configure(text="—" if snap.received is None else str(snap.received))
-        rate = snap.success_rate
         sub.configure(text="Engine not running" if snap.executed is None else
-                      f"{snap.executed} executed · {snap.failed} failed\n"
-                      f"{'no rate yet' if rate is None else f'{rate:.0f}% success'}")
-        if self._changed("ring", rate):
-            self.ring.configure(image=_ring(rate))
+                      f"{snap.executed} executed · {snap.failed} failed")
 
-        if self._changed("rows", snap.signals):
-            self._render_rows(snap.signals)
-        if self._changed("channels", (snap.channels, sim)):
-            self._render_channels(snap.channels)
-        if self._changed("running", snap.running_values):
-            running = dict(snap.running_values)
+        banner = self._state_banner()
+        if snap.detail:
+            banner = f"SIMULATION — {snap.detail}" if sim else f"{banner}  ·  {snap.detail}"
+        elif snap.mode == m.LIVE:
+            banner += "  ·  LIVE: signals place real orders"
+        self.detail.configure(text=banner, text_color=t.RED if snap.engine in (m.ERROR, m.HALTED) else t.AMBER)
+
+        if balance is not None and floating is not None:
+            point = (balance, floating)
+            if not self._history or self._history[-1] != point:
+                self._history.append(point)
+
+    def _state_banner(self) -> str:
+        snap, link = self.snap, self.market.link
+        if snap.mode == m.SIMULATION:
+            return "SIMULATION MODE"
+        trading = {m.STOPPED: "Trading stopped", m.RUNNING: "Trading running", m.PAUSED: "Trading paused",
+                   }.get(snap.engine, snap.engine.title())
+        if link == md.CONNECTED:
+            return f"{trading} — market monitoring active"
+        return f"{trading} — {link}"
+
+    # -- painting -------------------------------------------------------------
+    def _region(self, name: str, key, draw: Callable[[str], None]) -> None:
+        if self._regions.get(name, self) != key:
+            self._regions[name] = key
+            self.canvas.delete(name)
+            draw(name)
+
+    def paint(self) -> None:
+        """Redraw only the parts whose data changed."""
+        if not hasattr(self, "W"):
+            return
+        self._sync_controls()
+        self._region("badges", (self.snap.telegram, self.market.link, self.snap.mode), self._paint_badges)
+        values = self.controller.store.values() if "quick" not in self._regions else None
+        if values is not None:
+            values["MAGIC_NUMBER"] = self.controller.store.get("MAGIC_NUMBER", "777001")
+            self._region("quick", True, lambda tag: self._paint_quick(tag, values))
+        if self.current_page == "Dashboard":
+            self._paint_dashboard()
+        elif self.current_page == "Market Watch":
+            self._paint_market()
+        if self._changed("channels", (self.snap.channels, self.snap.mode)):
+            self._render_channels(self.snap.channels)
+        if self._changed("running", self.snap.running_values):
+            running = dict(self.snap.running_values)
             for labels in (self.risk_running, self.symbol_running):
                 for key, widget in labels.items():
                     widget.configure(text=f"running: {running[key]}" if key in running else "")
 
-    def _render_rows(self, rows) -> None:
-        for child in self.rows_frame.winfo_children():
-            child.destroy()
+    def _sync_controls(self) -> None:
+        snap, market = self.snap, self.market
+        sim = snap.mode == m.SIMULATION
+        wanted = "Simulation" if sim else self.live_label
+        if self.mode_switch.get() != wanted:
+            self.mode_switch.set(wanted)
+        self.simulate_button.configure(state="normal" if sim else "disabled")
+        stopped = snap.engine in (m.STOPPED, m.ERROR)
+        color = {m.RUNNING: t.GREEN, m.PAUSED: t.AMBER, m.STARTING: t.AMBER, m.STOPPING: t.AMBER}.get(
+            snap.engine, t.RED)
+        short = "Simulated" if sim else snap.mode.title()
+        self.status_button.configure(text=snap.engine, accent=color,
+                                     subtitle=f"{short} · click to {'start' if stopped else 'stop'}")
+        self.pause_button.configure(text="RESUME PARSING" if snap.paused else "PAUSE PARSING")
+        self.stop_button.configure(state="disabled" if stopped else "normal")
+        if sim:
+            self.mt5_button.configure(text="SIMULATED FEED", state="disabled")
+        else:
+            off = market.link in (md.DISCONNECTED, md.ERROR)
+            self.mt5_button.configure(text="CONNECT MT5" if off else "DISCONNECT MT5", state="normal",
+                                      accent=t.CYAN if off else t.MAGENTA)
+        self.refresh_button.configure(text=f"{self.controller.market.refresh_ms} ms")
+
+    def _paint_badges(self, tag):
+        c, snap, link = self.canvas, self.snap, self.market.link
+        sim = snap.mode == m.SIMULATION
+        tone = lambda text: t.GREEN if text.endswith(" CONNECTED") else t.RED if (
+            "DISCONNECTED" in text or "ERROR" in text or "LOST" in text) else t.AMBER
+        mode_color = t.MAGENTA if sim else t.AMBER if snap.mode == m.DRY_RUN else t.RED
+        items = [(snap.telegram, tone(snap.telegram)),
+                 ("MT5 SIMULATED" if link == md.SIMULATED else link, tone(link)), (snap.mode, mode_color)]
+        x = self.W - 66
+        if self.W < 1180:
+            items = [(text.replace("TELEGRAM", "TG").replace("SIMULATION MODE", "SIMULATION"), color)
+                     for text, color in items]
+        for text, color in reversed(items):
+            width = 30 + len(text) * 6.6
+            x -= width + 8
+            c.round_rect((x, 15, x + width, 43), 14, t.PANEL_BOTTOM, mix(t.BG_2, color, .6), tags=tag)
+            c.dot(x + 14, 29, color, 3, tags=(tag, "pulse") if color == t.GREEN else (tag,))
+            c.text(x + 24, 29, text, 10, t.TEXT, True, anchor="w", tags=tag)
+        c.badge((self.W - 62, 19, self.W - 10, 39), f"v{__version__}", t.CYAN, 9.5, tags=tag)
+        room = x - 246
+        if room >= 150:
+            self.mode_switch.place(x=int(236 + min(room - 180, 260) if room > 190 else 240), y=15)
+        else:
+            self.mode_switch.place(x=240, y=15)
+
+    def _paint_quick(self, tag, values):
+        c = self.canvas
+        top, step = self._quick_at
+        for i, (key, name) in enumerate(QUICK):
+            y = top + i * step
+            text = {"true": "ON", "false": "OFF"}.get(values.get(key, "").lower(), values.get(key, "—"))
+            if key == "BASE_LAYER_LOTS":
+                lots = [v.strip() for v in text.strip("[]").split(",")]
+                text = f"{lots[0]} × {len(lots)}" if len(set(lots)) == 1 else " ".join(lots)
+            c.round_rect((20, y, 170, y + step - 4), 6, t.WELL, tags=tag)
+            c.text(28, y + (step - 4) / 2, name, 10, t.MUTED, anchor="w", tags=tag)
+            c.text(162, y + (step - 4) / 2, text[-18:].strip("[]"), 9.5 if len(text) > 8 else 10.5, t.TEXT, True,
+                   anchor="e", tags=tag)
+
+    def _paint_dashboard(self):
+        self._region("detail", self.detail.state_key, lambda tag: self.canvas.text(
+            self._table_box[2], self._kpi_boxes[0][3] + 12, self.detail.text[: int((self.W - 320) / 6)], 10,
+            self.detail.color, True, anchor="ne", tags=tag))
+        history = tuple(self._history)
+        if not self.market.simulated and self.market.equity_history:
+            history = tuple((b, e - b) for _, b, e in self.market.equity_history)
+        for i, key in enumerate(("balance", "pl")):
+            value, sub = self.kpi[key]
+            series = tuple(point[i] for point in history)
+            self._region(f"kpi{i}", (value.state_key, sub.text, series[-60:]),
+                         lambda tag, i=i, v=value, s=sub, d=series[-60:]: self._paint_kpi(tag, i, v, s, d))
+        value, sub = self.kpi["signals"]
+        rate = self.snap.success_rate
+        self._region("kpi2", (value.state_key, sub.text, rate), lambda tag: self._paint_kpi(tag, 2, value, sub, ()))
+        self._region("gauge", rate, lambda tag: self._animate_gauge(rate or 0.0, 8))
+        for i, quote in enumerate(self.market.quotes):
+            self._region(f"card{i}", (quote, self.market.simulated),
+                         lambda tag, i=i, q=quote: self._paint_card(tag, i, q))
+        self._region("feed", self.market.link, lambda tag: self.canvas.text(
+            self._kpi_boxes[0][0] + 110, self._kpi_boxes[0][3] + 12,
+            "SIMULATED PRICES — not broker data" if self.market.simulated else
+            "Broker prices" if self.market.link == md.CONNECTED else "", 9.5, t.AMBER if self.market.simulated
+            else t.GREEN, True, tags=tag))
+        self._region("rows", (self.snap.signals, self._scroll["signals"]), self._paint_rows)
+
+    def _paint_kpi(self, tag, index, value, sub, series):
+        c = self.canvas
+        x0, y0, x1, y1 = self._kpi_boxes[index]
+        accent = (t.CYAN, value.color if value.color != t.TEXT else t.GREEN, t.VIOLET)[index]
+        room = (x1 - x0 - (110 if index == 2 else 30))
+        size = 30 if len(value.text) * 17 < room else max(17, int(room / max(1, len(value.text)) * 1.8))
+        c.glow_text(x0 + 16, y0 + 28, value.text, size, value.color, accent, tags=tag)
+        c.text(x0 + 16, y1 - 14, sub.text[: int((x1 - x0 - (100 if index == 2 else 24)) / 5.4)], 10, t.MUTED,
+               anchor="w", tags=tag)
+        if len(series) > 2 and x1 - x0 > 270:
+            lo, hi = min(series), max(series)
+            span = (hi - lo) or 1
+            points = [(x1 - 106 + 90 * i / (len(series) - 1), y0 + 68 - 36 * (v - lo) / span)
+                      for i, v in enumerate(series)]
+            c.neon_line(points, accent, 1.5, fill_to=y0 + 74, tags=tag)
+            c.text(x1 - 14, y0 + 12, "recorded by app", 8.5, t.DIM, anchor="ne", tags=tag)
+
+    def _animate_gauge(self, target: float, frames: int):
+        if self.current_page != "Dashboard":
+            return
+        self._gauge += (target - self._gauge) / frames
+        c, k = self.canvas, self.k
+        c.delete("gauge")
+        x0, y0, x1, y1 = self._kpi_boxes[2]
+        cx, cy, r = x1 - 54, (y0 + y1) / 2, 36
+        box = ((cx - r) * k, (cy - r) * k, (cx + r) * k, (cy + r) * k)
+        c.create_oval(*box, outline="#222D4E", width=8 * k, tags="gauge")
+        if self._gauge > 0.5:
+            extent = -min(359.9, 3.6 * self._gauge)
+            for width, color in ((14, mix(t.PANEL_BOTTOM, t.GREEN, .25)), (8, t.GREEN)):
+                c.create_arc(*box, start=90, extent=extent, style="arc", outline=color, width=width * k,
+                             tags="gauge")
+        rate = self.snap.success_rate
+        c.text(cx, cy - 4, "—" if rate is None else f"{self._gauge:.0f}%", 16, t.TEXT, True, anchor="center",
+               tags="gauge")
+        c.text(cx, cy + 13, "success", 8.5, t.MUTED, anchor="center", tags="gauge")
+        if frames > 1:
+            self.after(35, self._animate_gauge, target, frames - 1)
+
+    def _paint_card(self, tag, index, q):
+        c = self.canvas
+        x0, y0, x1, y1 = self._card_boxes[index]
+        tall = y1 - y0 > 140
+        unavailable = q.status in (md.UNAVAILABLE, md.OFFLINE)
+        live = q.status == md.LIVE_TICK
+        change = q.change_pct
+        color = t.DIM if not live else t.GREEN if (change or 0) >= 0 else t.RED
+        c.panel((x0, y0, x1, y1), color, 12, 120 if live else 0, tags=tag)
+        c.text(x0 + 13, y0 + 9, q.key, 14, t.CYAN if not unavailable else t.MUTED, True, tags=tag)
+        name = q.symbol if q.symbol and q.symbol != q.key else q.name
+        c.text(x0 + 13, y0 + 27, name, 9.5, t.MUTED, tags=tag)
+        if unavailable or q.bid is None:
+            text = q.status if q.status != md.LIVE_TICK else md.WAITING
+            c.text((x0 + x1) / 2, (y0 + y1) / 2 + 6, text, 12, _STATUS_TINT.get(text, t.AMBER), True,
+                   anchor="center", tags=tag)
+            hint = ("Not offered by this broker" if text == md.UNAVAILABLE else
+                    "Press CONNECT MT5" if text == md.OFFLINE else "No price received yet")
+            c.text((x0 + x1) / 2, (y0 + y1) / 2 + 28, hint, 9.5, t.MUTED, anchor="center", tags=tag)
+            return
+        if change is not None:
+            c.badge((x1 - 74, y0 + 9, x1 - 10, y0 + 27), f"{'▲' if change >= 0 else '▼'} {abs(change):.2f}%",
+                    t.GREEN if change >= 0 else t.RED, 9.5, tags=tag)
+        flash = t.GREEN if q.direction > 0 else t.RED if q.direction < 0 else t.CYAN
+        c.glow_text(x0 + 13, y0 + 40, price_text(q.bid, q.digits), 23 if x1 - x0 > 185 else 19,
+                    t.TEXT if live else t.MUTED, flash if live else t.PANEL, tags=tag)
+        if not live:
+            c.badge((x1 - 112, y0 + 46, x1 - 10, y0 + 64), "STALE" if q.status == md.STALE else
+                    "WAITING" if q.status == md.WAITING else "CLOSED", t.AMBER, 9, tags=tag)
+        top, bottom = y0 + 76, y0 + (112 if tall else 88)
+        if len(q.spark) > 1:
+            lo, hi = min(q.spark), max(q.spark)
+            span = (hi - lo) or 1
+            points = [(x0 + 12 + (x1 - x0 - 24) * i / (len(q.spark) - 1), bottom - (bottom - top) * (v - lo) / span)
+                      for i, v in enumerate(q.spark)]
+            line = t.DIM if not live else t.GREEN if q.spark[-1] >= q.spark[0] else t.RED
+            c.neon_line(points, line, 1.4, fill_to=bottom + 4, tags=tag)
+            c.dot(*points[-1], line, 2.5, tags=(tag,))
+        stamp = time.strftime("%H:%M:%S", time.localtime(q.updated)) if q.updated else "no update yet"
+        spread = price_text(q.spread, q.digits)
+        day = (f"H {price_text(q.high, q.digits)}  L {price_text(q.low, q.digits)}")
+        if tall:
+            cell = (x1 - x0 - 18) / 3
+            for i, (label, text) in enumerate((("BID", f"{q.bid:.{q.digits}f}"), ("ASK", f"{q.ask:.{q.digits}f}"),
+                                               ("SPREAD", spread))):
+                x = x0 + 9 + i * cell
+                c.round_rect((x, y0 + 118, x + cell - 4, y0 + 146), 6, t.WELL, tags=tag)
+                c.text(x + cell / 2 - 2, y0 + 126, label, 8, t.MUTED, True, anchor="center", tags=tag)
+                c.text(x + cell / 2 - 2, y0 + 138, text, 9.5, t.TEXT, True, True, anchor="center", tags=tag)
+            c.text(x0 + 11, y1 - 9, day, 8.5, t.MUTED, anchor="w", tags=tag)
+            if x1 - x0 > 205:
+                c.text(x1 - 10, y1 - 9, stamp, 8.5, _STATUS_TINT.get(q.status, t.MUTED), anchor="e", tags=tag)
+        else:
+            c.text(x0 + 11, y0 + 101, f"Ask {price_text(q.ask, q.digits)}  ·  Spr {spread}", 9, t.TEXT,
+                   anchor="w", tags=tag)
+            c.text(x0 + 11, y0 + 115, day if x1 - x0 < 215 else f"{day}   {stamp}", 8.5, t.MUTED, anchor="w",
+                   tags=tag)
+
+    def _paint_rows(self, tag):
+        c = self.canvas
+        x0, y0, x1, y1 = self._table_box
+        rows = self.snap.signals
+        visible = max(1, int((y1 - y0 - 70) / 30))
+        start = self._scroll["signals"] = min(self._scroll["signals"], max(0, len(rows) - visible))
         if not rows:
-            _label(self.rows_frame, "No signals to show yet.", 12, t.MUTED).pack(pady=20)
-        for row in rows[:30]:
-            line = ctk.CTkFrame(self.rows_frame, fg_color="transparent")
-            line.pack(fill="x")
-            number = lambda v: "—" if v is None else f"{v:g}"
-            cells = (time.strftime("%H:%M:%S", time.localtime(row.time)), row.channel[:24], row.symbol, row.side,
+            c.text((x0 + x1) / 2, (y0 + y1) / 2 + 20, "No signals to show yet.", 12, t.MUTED, anchor="center",
+                   tags=tag)
+        number = lambda v: "—" if v is None else f"{v:g}"
+        for n, row in enumerate(rows[start:start + visible]):
+            y = y0 + 66 + n * 30
+            item = c.round_rect((x0 + 10, y, x1 - 10, y + 28), 6, t.PANEL_BOTTOM, tags=(tag, f"row{n}"))
+            c.tag_bind(f"row{n}", "<Enter>", lambda _e, i=item: c.itemconfigure(i, fill=mix(t.PANEL, t.VIOLET, .3)))
+            c.tag_bind(f"row{n}", "<Leave>", lambda _e, i=item: c.itemconfigure(i, fill=t.PANEL_BOTTOM))
+            x = x0 + 18
+            cells = (time.strftime("%H:%M:%S", time.localtime(row.time)), row.channel, row.symbol, row.side,
                      number(row.lot), f"{number(row.sl)} / {number(row.tp)}", row.status)
-            for index, (text, (_, width)) in enumerate(zip(cells, COLUMNS)):
+            for index, (text, (_, share)) in enumerate(zip(cells, COLUMNS)):
+                width = share * (x1 - x0 - 30)
+                tags = (tag, f"row{n}")
                 if index == 3:
-                    _label(line, text, 11, t.BG, True, width=width, corner_radius=6,
-                           fg_color=t.GREEN if text == "BUY" else t.RED).pack(side="left", padx=4, pady=2)
+                    c.badge((x - 2, y + 5, x + 46, y + 23), text, t.GREEN if text == "BUY" else t.MAGENTA, 9.5,
+                            tags=tags)
+                elif index == 6:
+                    color = t.STATUS_COLORS.get(text, t.TEXT)
+                    c.dot(x + 4, y + 14, color, 3, tags=tags)
+                    c.text(x + 14, y + 14, text, 10.5, color, True, anchor="w", tags=tags)
                 else:
-                    color = t.STATUS_COLORS.get(text, t.TEXT) if index == 6 else t.TEXT
-                    _label(line, text, 12, color, index == 6, width=width, anchor="w").pack(side="left", padx=4)
+                    c.text(x, y + 14, text[: int(width / 7)], 11, t.TEXT if index in (1, 2) else t.MUTED,
+                           index == 2, index in (0, 4, 5), anchor="w", tags=tags)
+                x += width
+
+    def _paint_market(self):
+        c, market = self.canvas, self.market
+        key, timeframe = self.controller.market.chart_key, self.controller.market.timeframe
+        for name, button in self.instrument_buttons.items():
+            accent = t.CYAN if name == key else t.DIM
+            if button.box is None or button.accent != accent:
+                button.text, button.accent = "", accent
+                button.decorate = lambda n=name: self._paint_tab(f"tab{n}", self.market.quote(n))
+                button.draw(self._tab_boxes[name])
+        for tf, button in self.timeframe_buttons.items():
+            button.configure(solid=tf == timeframe, accent=t.CYAN if tf == timeframe else t.DIM)
+        for quote in market.quotes:
+            self._region(f"tab{quote.key}", (quote.key == key, quote.status, quote.bid, quote.change_pct),
+                         lambda _tag, q=quote: self.instrument_buttons[q.key].redraw())
+        quote = market.quote(key)
+        self._region("stats", (quote, key, market.link, market.detail), lambda tag: self._paint_stats(tag, quote))
+        if market.chart_key == key and market.timeframe == timeframe:
+            self.chart.show(self._chart_box, market)
+        positions = None if market.positions is None else tuple(p for p in market.positions if p.key == key)
+        self._region("positions", (positions, key, self._scroll["positions"], market.link),
+                     lambda tag: self._paint_positions(tag, key, positions, quote.digits))
+
+    def _paint_tab(self, tag, q):
+        c = self.canvas
+        x0, y0, x1, y1 = self._tab_boxes[q.key]
+        button = self.instrument_buttons[q.key]
+        items = (tag, button.tag)
+        mid = (y0 + y1) / 2
+        c.text(x0 + 14, mid, q.key, 13, t.CYAN if button.accent == t.CYAN else t.TEXT, True, anchor="w",
+               tags=items)
+        if q.bid is None:
+            c.text(x1 - 12, mid, q.status.replace("SYMBOL ", ""), 10, t.AMBER, True, anchor="e", tags=items)
+            return
+        live = q.status == md.LIVE_TICK
+        c.text(x1 - 12, mid - 8, price_text(q.bid, q.digits), 13, t.TEXT if live else t.MUTED, True, anchor="e",
+               tags=items)
+        change = "" if q.change_pct is None else f"{'▲' if q.change_pct >= 0 else '▼'} {abs(q.change_pct):.2f}%"
+        c.text(x1 - 12, mid + 10, change if live else q.status, 9.5,
+               (t.GREEN if (q.change_pct or 0) >= 0 else t.RED) if live else t.AMBER, True, anchor="e", tags=items)
+
+    def _paint_stats(self, tag, q):
+        c = self.canvas
+        x0, y0, x1, y1 = self._stats_box
+        c.text(x0 + 14, y0 + 12, f"{q.key}  ·  {q.symbol if q.symbol not in ('', q.key) else q.name}", 11.5, t.CYAN, True, tags=tag)
+        live = q.status == md.LIVE_TICK
+        c.glow_text(x0 + 14, y0 + 30, price_text(q.bid, q.digits), 27, t.TEXT if live else t.MUTED,
+                    (t.GREEN if q.direction > 0 else t.RED) if live else t.PANEL, tags=tag)
+        stamp = time.strftime("%H:%M:%S", time.localtime(q.updated)) if q.updated else "—"
+        feed = "SIMULATED FEED" if self.market.simulated else q.status
+        tint = t.AMBER if self.market.simulated else _STATUS_TINT.get(q.status, t.AMBER)
+        c.dot(x0 + 18, y0 + 74, tint, 3, tags=(tag, "pulse") if live else (tag,))
+        c.text(x0 + 28, y0 + 74, f"{feed}  ·  {stamp}", 9.5, tint, True, anchor="w", tags=tag)
+        rows = (("Bid", price_text(q.bid, q.digits), t.TEXT), ("Ask", price_text(q.ask, q.digits), t.TEXT),
+                ("Spread", price_text(q.spread, q.digits), t.CYAN),
+                ("Day high", price_text(q.high, q.digits), t.GREEN),
+                ("Day low", price_text(q.low, q.digits), t.RED),
+                ("Day change", "—" if q.change_pct is None else f"{q.change_pct:+.2f} %",
+                 t.GREEN if (q.change_pct or 0) >= 0 else t.RED),
+                ("Connection", self.market.link.replace("MT5 ", "").title(), t.TEXT))
+        step = min(29, (y1 - y0 - 96) / len(rows))
+        for i, (label, text, color) in enumerate(rows):
+            y = y0 + 88 + i * step
+            c.round_rect((x0 + 10, y, x1 - 10, y + step - 4), 6, t.WELL, tags=tag)
+            c.text(x0 + 20, y + (step - 4) / 2, label, 10, t.MUTED, anchor="w", tags=tag)
+            c.text(x1 - 20, y + (step - 4) / 2, text, 10.5, color, True, anchor="e", tags=tag)
+        y = y0 + 100 + len(rows) * step
+        legend = ((t.VIOLET, "Entry price"), (t.AMBER, "Current stop (incl. trailing)"), (t.WHITE, "Breakeven"),
+                  (t.GREEN, "Take-profit targets"), (t.CYAN, "Live price"))
+        for color, label in legend:
+            if y > y1 - 46:
+                break
+            c.neon_line([(x0 + 14, y), (x0 + 36, y)], color, 2, tags=tag)
+            c.text(x0 + 46, y, label, 9.5, t.MUTED, anchor="w", tags=tag)
+            y += 18
+        if y < y1 - 26:
+            c.badge((x0 + 10, y1 - 32, x1 - 10, y1 - 10), "READ-ONLY · no trading here", t.CYAN, 9.5, tags=tag)
+
+    def _paint_positions(self, tag, key, positions, digits):
+        c = self.canvas
+        x0, y0, x1, y1 = self._positions_box
+        c.text(x0 + 16, y0 + 10, f"OPEN POSITIONS — {key}" + ("  (simulated)" if self.market.simulated else ""),
+               11, t.TEXT, True, tags=tag)
+        headers = ("SIDE", "LOTS", "ENTRY", "STOP", "TARGET", "BREAKEVEN", "FLOATING P/L", "LAYER")
+        width = (x1 - x0 - 36) / len(headers)
+        c.round_rect((x0 + 10, y0 + 30, x1 - 10, y0 + 50), 6, "#111D3B", tags=tag)
+        for i, name in enumerate(headers):
+            c.text(x0 + 20 + i * width, y0 + 40, name, 9.5, t.CYAN, True, anchor="w", tags=tag)
+        if not positions:
+            c.text((x0 + x1) / 2, (y0 + 50 + y1) / 2,
+                   "Unavailable until MT5 is connected." if positions is None else "No open positions.", 11,
+                   t.MUTED, anchor="center", tags=tag)
+            return
+        total = sum(p.profit for p in positions)
+        c.text(x1 - 16, y0 + 10, f"Total floating P/L  {total:+,.2f}", 11, t.GREEN if total >= 0 else t.RED, True,
+               anchor="ne", tags=tag)
+        visible = max(1, int((y1 - y0 - 56) / 24))
+        start = self._scroll["positions"] = min(self._scroll["positions"], max(0, len(positions) - visible))
+        for n, p in enumerate(positions[start:start + visible]):
+            y = y0 + 64 + n * 24
+            c.badge((x0 + 16, y - 9, x0 + 62, y + 9), p.side, t.GREEN if p.side == "BUY" else t.MAGENTA, 9.5,
+                    tags=tag)
+            cells = (f"{p.volume:g}", price_text(p.entry, digits), price_text(p.sl, digits),
+                     price_text(p.tp, digits), price_text(p.breakeven, digits), f"{p.profit:+,.2f}",
+                     p.layer or ("manual" if not p.bot else "—"))
+            for i, text in enumerate(cells, start=1):
+                color = (t.GREEN if p.profit >= 0 else t.RED) if i == 6 else t.TEXT
+                c.text(x0 + 20 + i * width, y, text, 10.5, color, mono=True, anchor="w", tags=tag)
+
+    def _pulse(self, on: bool) -> None:
+        """Slow blink of the halo behind live connection dots."""
+        if self._closing:
+            return
+        for item in self.canvas.find_withtag("pulse"):
+            if "halo" in self.canvas.gettags(item):
+                self.canvas.itemconfigure(item, state="hidden" if on else "normal")
+        self.after(700, self._pulse, not on)
 
     def _render_channels(self, channels) -> None:
         for child in self.channel_frame.winfo_children():
@@ -447,19 +951,14 @@ class DashboardApp(ctk.CTk):
         if not channels:
             _label(self.channel_frame, "No channels configured (CHANNEL_IDS in .env).", 12, t.MUTED).pack(pady=20)
         for channel in channels:
-            line = ctk.CTkFrame(self.channel_frame, fg_color=t.BG_2)
-            line.pack(fill="x", pady=3, padx=4)
-            _label(line, channel.name, 13, bold=True, width=260, anchor="w").pack(side="left", padx=10, pady=8)
+            line = ctk.CTkFrame(self.channel_frame, fg_color=t.BG_2, border_width=1,
+                                border_color=mix(t.PANEL, t.CYAN, .3))
+            line.pack(fill="x", pady=4, padx=4)
+            _label(line, channel.name, 13, bold=True, width=260, anchor="w").pack(side="left", padx=12, pady=10)
             _label(line, channel.chat_id, 12, t.MUTED).pack(side="left")
             var = ctk.BooleanVar(value=channel.enabled)
             switch = ctk.CTkSwitch(
                 line, text="Enabled" if channel.enabled else "Disabled", variable=var, progress_color=t.GREEN,
                 command=lambda c=channel.chat_id, v=var: self.controller.toggle_channel(c, v.get()))
-            switch.pack(side="right", padx=10)
+            switch.pack(side="right", padx=12)
             self.channel_switches[channel.chat_id] = switch
-
-    def _refresh_quick(self) -> None:
-        values = self.controller.store.values()
-        values["MAGIC_NUMBER"] = self.controller.store.get("MAGIC_NUMBER", "777001")
-        for key, widget in self.quick.items():
-            widget.configure(text={"true": "ON", "false": "OFF"}.get(values[key].lower(), values[key]))

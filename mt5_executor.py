@@ -622,6 +622,7 @@ class MT5Executor:
 
     def __init__(self, dry_run: bool = False):
         self.dry_run = dry_run
+        self.keep_terminal_open = False
         self._connected = False
         self._mt5_lock = threading.RLock()
         self._symbol_cache: Dict[str, str] = {}
@@ -687,6 +688,19 @@ class MT5Executor:
         if ts is None:
             return False
         return (time.monotonic() - ts) < max(0.0, float(grace_seconds))
+
+    def _order_send(self, request: Dict[str, Any]) -> Any:
+        """The only path to mt5.order_send (new, modify, cancel and close).
+
+        A dry-run executor is refused here even though the terminal may be
+        connected for read-only market data.
+        """
+        if self.dry_run:
+            self.last_error = "DRY RUN: real MT5 order requests are blocked"
+            logger.error(self.last_error)
+            return None
+        with self._mt5_lock:
+            return mt5.order_send(request)
 
     def connect(self) -> bool:
         """Initialize connection to MetaTrader 5 terminal."""
@@ -784,7 +798,9 @@ class MT5Executor:
         """Shutdown MT5 connection."""
         with self._mt5_lock:
             if not self.dry_run and self._connected:
-                mt5.shutdown()
+                # The dashboard's market monitor shares this terminal link.
+                if not self.keep_terminal_open:
+                    mt5.shutdown()
                 self._connected = False
                 self._realized_pnl_cache = None
                 self._atr_cache.clear()
@@ -1600,7 +1616,7 @@ class MT5Executor:
             for fill_mode in filling_modes:
                 req_copy = request.copy()
                 req_copy["type_filling"] = fill_mode
-                result = mt5.order_send(req_copy)
+                result = self._order_send(req_copy)
 
                 if result is None:
                     err = mt5.last_error()
@@ -3731,7 +3747,7 @@ class MT5Executor:
                     return True
                 return str(getattr(res, "comment", "")).strip().lower() == "no changes"
 
-            result = mt5.order_send(request)
+            result = self._order_send(request)
             retcode = getattr(result, "retcode", None) if result else None
             # A leg refused by the choke point was NOT applied, whatever the broker says
             # about the request as a whole.
@@ -3773,7 +3789,7 @@ class MT5Executor:
                 sl_applied = False
                 eff_tp = cur_tp
                 if tp_changed:
-                    res_tp = mt5.order_send({
+                    res_tp = self._order_send({
                         "action": _mt5_const("TRADE_ACTION_SLTP", 6),
                         "position": ticket,
                         "symbol": p_symbol,
@@ -3788,7 +3804,7 @@ class MT5Executor:
                             f"(combined SL/TP rejected: {comment})"
                         )
                 if sl_changed and not sl_skipped:
-                    res_sl = mt5.order_send({
+                    res_sl = self._order_send({
                         "action": _mt5_const("TRADE_ACTION_SLTP", 6),
                         "position": ticket,
                         "symbol": p_symbol,
@@ -3975,7 +3991,7 @@ class MT5Executor:
                     return True
                 return str(getattr(res, "comment", "")).strip().lower() == "no changes"
 
-            result = mt5.order_send(request)
+            result = self._order_send(request)
             if result and result.retcode == done_code:
                 logger.info(f"Updated SL/TP on Pending Order #{ticket}: SL={new_sl}, TP={new_tp}")
                 return True
@@ -3989,7 +4005,7 @@ class MT5Executor:
                 sl_applied = False
                 eff_tp = cur_tp
                 if abs(new_tp - cur_tp) > 1e-6:
-                    res_tp = mt5.order_send({
+                    res_tp = self._order_send({
                         "action": _mt5_const("TRADE_ACTION_MODIFY", 7),
                         "order": ticket,
                         "price": ord_price,
@@ -4006,7 +4022,7 @@ class MT5Executor:
                             f"(combined SL/TP rejected: {comment})"
                         )
                 if abs(new_sl - cur_sl) > 1e-6:
-                    res_sl = mt5.order_send({
+                    res_sl = self._order_send({
                         "action": _mt5_const("TRADE_ACTION_MODIFY", 7),
                         "order": ticket,
                         "price": ord_price,
@@ -4133,7 +4149,7 @@ class MT5Executor:
             }
             done_code = _mt5_const("TRADE_RETCODE_DONE", 10009)
             no_changes_code = _mt5_const("TRADE_RETCODE_NO_CHANGES", 10025)
-            result = mt5.order_send(request)
+            result = self._order_send(request)
             comment = getattr(result, "comment", "") if result else mt5.last_error()
             if result and (result.retcode in (done_code, no_changes_code) or str(comment).strip().lower() == "no changes"):
                 logger.info(
@@ -4175,7 +4191,7 @@ class MT5Executor:
                 "order": ticket,
             }
 
-            result = mt5.order_send(request)
+            result = self._order_send(request)
             done_code = _mt5_const("TRADE_RETCODE_DONE", 10009)
             if result and result.retcode == done_code:
                 if isinstance(getattr(self, "_dry_run_pending_orders", None), dict):

@@ -58,6 +58,7 @@ SYMBOL_FIELDS: Tuple[Field, ...] = (
     Field("DEFAULT_SYMBOL", "GOLD / XAUUSD", "symbol", "XAUUSD.s"),
     Field("BTC_SYMBOL", "BTC / BTCUSD / BITCOIN", "symbol", "BTCUSD"),
     Field("US30_SYMBOL", "US30 / DJ30 channel", "symbol", "DJ30.s"),
+    Field("BTCXAU_SYMBOL", "BTCXAU (Market Watch only)", "symbol", "BTCXAU"),
 )
 FIELDS: Dict[str, Field] = {f.key: f for f in RISK_FIELDS + SYMBOL_FIELDS}
 _SYMBOL_RE = re.compile(r"^[A-Za-z0-9._#+-]{2,32}$")
@@ -169,9 +170,26 @@ class SettingsStore:
             return []
 
     def save_disabled_channels(self, chat_ids: List[str]) -> None:
+        self._save_pref("disabled_channels", sorted(chat_ids))
+
+    def refresh_ms(self) -> int:
+        try:
+            return int(json.loads(self.prefs_path.read_text(encoding="utf-8")).get("market_refresh_ms", 500))
+        except (FileNotFoundError, ValueError, TypeError):
+            return 500
+
+    def save_refresh_ms(self, value: int) -> None:
+        self._save_pref("market_refresh_ms", int(value))
+
+    def _save_pref(self, key: str, value) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            data = json.loads(self.prefs_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = {}
+        data[key] = value
         temp = self.prefs_path.with_suffix(".tmp")
-        temp.write_text(json.dumps({"disabled_channels": sorted(chat_ids)}, indent=2), encoding="utf-8")
+        temp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         os.replace(temp, self.prefs_path)
 
 

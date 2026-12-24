@@ -12,7 +12,7 @@ import threading
 from typing import Any, Callable, Dict, Optional
 
 import entry_gate
-from dashboard import models as m
+from dashboard import market as md, models as m
 from dashboard.live_backend import LiveBackend
 from dashboard.log_bridge import LogBridge
 from dashboard.settings_store import SettingsStore
@@ -23,7 +23,8 @@ log = logging.getLogger("copier.dashboard")
 
 class CopierController:
     def __init__(self, store: Optional[SettingsStore] = None, simulation: bool = False,
-                 live_backend: Optional[Any] = None, refresh_seconds: float = 1.0):
+                 live_backend: Optional[Any] = None, refresh_seconds: float = 1.0,
+                 market_source: Optional[Any] = None):
         self.store = store or SettingsStore()
         self.logs = LogBridge()
         self.events: "queue.Queue[tuple]" = queue.Queue()
@@ -35,6 +36,29 @@ class CopierController:
         self._snapshot = self._backend.snapshot()
         self._worker = threading.Thread(target=self._work, name="copier-controller", daemon=True)
         self._worker.start()
+        self._market_live = market_source or md.Mt5Source(data_dir=self.store.data_dir, on_attach=self.logs.attach)
+        self._market_sim = md.SimSource()
+        self.market = md.MarketWorker(
+            self._market_sim if simulation else self._market_live, self.store.refresh_ms(),
+            engine_alive=lambda: self._live.alive, on_error=lambda text: self.events.put(("error", text)))
+
+    # -- market data (never trades) ----------------------------------------
+    def connect_mt5(self) -> None:
+        self.market.connect()
+
+    def disconnect_mt5(self) -> None:
+        self.market.disconnect()
+
+    def select_chart(self, key: str, timeframe: str) -> None:
+        self.market.select(key, timeframe)
+
+    def set_refresh_ms(self, value: int) -> None:
+        if value in md.REFRESH_CHOICES:
+            self.market.refresh_ms = value
+            self.store.save_refresh_ms(value)
+
+    def get_market_snapshot(self) -> md.MarketSnapshot:
+        return self.market.snapshot
 
     # -- public API (safe to call from the GUI thread) ---------------------
     @property
@@ -82,6 +106,7 @@ class CopierController:
             if self._live.alive:
                 raise RuntimeError("Stop the engine before switching mode.")
             self._backend = self._sim if enabled else self._live
+            self.market.use(self._market_sim if enabled else self._market_live)
 
         self._submit(run)
 
@@ -96,6 +121,10 @@ class CopierController:
         """Ask the engine to stop (positions and pending orders are left untouched) and end the worker."""
         self._submit(lambda: self._live.stop())
         self._commands.put(None)
+
+    def close_market(self) -> None:
+        """Call after the engine has stopped."""
+        self.market.shutdown()
 
     def wait_idle(self, timeout: float = 5.0) -> bool:
         done = threading.Event()

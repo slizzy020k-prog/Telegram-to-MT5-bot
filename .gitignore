@@ -34,6 +34,7 @@ venv/
 # Desktop dashboard preferences and Windows build output
 dashboard_config.json
 skipped_signals.json
+equity_history.jsonl
 build/
 dist/
 .venv-build/

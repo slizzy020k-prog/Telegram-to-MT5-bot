@@ -85,3 +85,30 @@ def test_channel_switch_and_log_filter_and_clear(app):
 def test_save_asks_for_confirmation(app):
     app.save(app.risk_vars)
     assert "Save settings" in app.asked
+
+
+def test_market_watch_timeframes_and_instruments(app):
+    pump(app)
+    app.show_page("Market Watch")
+    app.timeframe_buttons["H4"].invoke()
+    app.instrument_buttons["DJ30"].invoke()
+    assert app.controller.market.wait_idle()
+    pump(app)
+    snap = app.controller.get_market_snapshot()
+    assert (snap.chart_key, snap.timeframe) == ("DJ30", "H4") and snap.candles
+    app.chart_mode_button.invoke()
+    app.zoom_in_button.invoke()
+    app.chart.pan(20)
+    assert app.chart.mode == "line" and app.chart.bars < 80 and app.chart.shift == 20
+    app.latest_button.invoke()
+    assert app.chart.shift == 0
+
+
+def test_layout_fits_small_and_large_windows(app):
+    for size in ((1000, 620), (1280, 800)):
+        app._size = (int(size[0] * app.k), int(size[1] * app.k))
+        for page in PAGES:
+            app.current_page = ""
+            app.show_page(page)
+            x0, y0, x1, y1 = app.canvas.bbox("all")
+            assert x1 <= size[0] * app.k + 30 and y1 <= size[1] * app.k + 30, (page, size)
