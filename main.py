@@ -5138,6 +5138,8 @@ async def tp1_proximity_watcher_task() -> None:
             if now - last_tg_keepalive >= TELEGRAM_KEEPALIVE_SECONDS:
                 last_tg_keepalive = now
                 await _run_telegram_keepalive_check(now)
+                if _listening and telethon_client and telethon_client.is_connected():
+                    await run_reconnect_catchup(reason="periodic_poll")
 
             if now - last_algo_check >= CHECK_ALGO_TRADING_INTERVAL:
                 last_algo_check = now
@@ -10149,13 +10151,28 @@ async def main(interactive_login: bool = True) -> None:
             auto_reconnect=True,
         )
 
+        expanded_chats: List[Any] = []
+        for ch in CHANNEL_IDS:
+            if ch not in expanded_chats:
+                expanded_chats.append(ch)
+            s_ch = str(ch).strip()
+            if s_ch.startswith("-") and s_ch[1:].isdigit():
+                if s_ch.startswith("-100") and len(s_ch) > 4:
+                    alt = int("-" + s_ch[4:])
+                elif not s_ch.startswith("-100"):
+                    alt = int("-100" + s_ch[1:])
+                else:
+                    alt = None
+                if alt is not None and alt not in expanded_chats:
+                    expanded_chats.append(alt)
+
         telethon_client.add_event_handler(
             handle_new_message,
-            events.NewMessage(chats=CHANNEL_IDS),
+            events.NewMessage(chats=expanded_chats),
         )
         telethon_client.add_event_handler(
             handle_message_edited,
-            events.MessageEdited(chats=CHANNEL_IDS),
+            events.MessageEdited(chats=expanded_chats),
         )
         telethon_client.add_event_handler(
             handle_message_deleted,
