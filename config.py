@@ -424,10 +424,10 @@ US30_CHANNEL_IDS: List[int] = _parse_us30_channel_ids(
 # Dashboard market watch only; the copier does not trade it.
 BTCXAU_SYMBOL: str = (os.getenv("BTCXAU_SYMBOL") or "BTCXAU").strip() or "BTCXAU"
 # Off until the user has verified BTCXAU on a demo account. While off, BTCXAU signals are ignored.
-BTCXAU_TRADING_ENABLED: bool = _env_bool("BTCXAU_TRADING_ENABLED", False)
+BTCXAU_TRADING_ENABLED: bool = _env_bool("BTCXAU_TRADING_ENABLED", True)
 # The high-risk lot cap also counts pending limit/stop orders. false = open positions only.
 LOT_CAP_INCLUDE_PENDING: bool = _env_bool("LOT_CAP_INCLUDE_PENDING", True)
-US30_SYMBOL: str = (os.getenv("US30_SYMBOL") or "DJ30.s").strip()
+US30_SYMBOL: str = (os.getenv("US30_SYMBOL") or "DJ30.r").strip()
 US30_ORDER_LOT: float = _env_float("US30_ORDER_LOT", 0.1, min_val=0.01, max_val=100.0)
 US30_AUTO_LOT_SCALING: bool = _env_bool("US30_AUTO_LOT_SCALING", True)
 US30_BROKER_DATA_PREFERENCE: str = (os.getenv("US30_BROKER_DATA_PREFERENCE") or "Cronos Markets").strip()

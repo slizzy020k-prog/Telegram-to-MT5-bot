@@ -572,7 +572,7 @@ class PagesMixin:
             y += self._wrap(x0 + 12, y, x1 - x0 - 24, text, 9, color, tags=tag) + 2
 
     def btcxau_on(self) -> bool:
-        return self.controller.store.get("BTCXAU_TRADING_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+        return self.controller.store.get("BTCXAU_TRADING_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
 
     def lot_cap_line(self) -> str:
         """Only what the engine says it enforced; the saved setting alone is not reported as active."""

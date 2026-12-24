@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 
 import entry_gate
+import mt5_link
 from dashboard import models as m
 from dashboard.log_bridge import LogBridge
 from dashboard.settings_store import SettingsStore
@@ -36,6 +37,7 @@ class LiveBackend:
         self._blocked_restart = ""
         self._error = ""
         self._names: Dict[str, str] = {}
+        self._name_task: Optional[asyncio.Task] = None
         self._last: Optional[m.Snapshot] = None
         entry_gate.set_disabled_chats(store.disabled_channels())
 
@@ -175,6 +177,25 @@ class LiveBackend:
             for c in self._channel_ids()
         )
 
+    def _look_up_names(self, client: Any) -> None:
+        """Fetch missing channel names together, in the background; the snapshot never waits for them."""
+        missing = [c for c in self._channel_ids() if c not in self._names]
+        if not missing or (self._name_task is not None and not self._name_task.done()):
+            return
+
+        async def one(chat_id: str) -> None:
+            try:
+                target = int(chat_id) if chat_id.lstrip("-").isdigit() else chat_id
+                entity = await asyncio.wait_for(client.get_entity(target), 2.0)
+                self._names[chat_id] = getattr(entity, "title", None) or "Name unavailable"
+            except Exception:
+                self._names[chat_id] = "Name unavailable"
+
+        async def everyone() -> None:
+            await asyncio.gather(*(one(c) for c in missing))
+
+        self._name_task = asyncio.get_running_loop().create_task(everyone())
+
     async def _collect(self) -> m.Snapshot:
         """Runs on the engine loop. Read-only: never calls anything that trades or reconciles."""
         engine = self._engine
@@ -182,17 +203,12 @@ class LiveBackend:
         client = engine.telethon_client
         tg_ok = bool(client is not None and client.is_connected())
         if tg_ok:
-            for chat_id in self._channel_ids():
-                if chat_id not in self._names:
-                    try:
-                        target = int(chat_id) if chat_id.lstrip("-").isdigit() else chat_id
-                        entity = await asyncio.wait_for(client.get_entity(target), 2.0)
-                        self._names[chat_id] = getattr(entity, "title", None) or "Name unavailable"
-                    except Exception:
-                        self._names[chat_id] = "Name unavailable"
+            self._look_up_names(client)
 
         dry = bool(executor.dry_run)
-        connected = not dry and bool(await asyncio.to_thread(executor.is_connected))
+        # While MT5 is still connecting, ask it nothing: the window must keep updating.
+        connecting = not dry and mt5_link.busy()
+        connected = not dry and not connecting and bool(await asyncio.to_thread(executor.is_connected))
         balance = open_pl = day_pct = None
         currency = ""
         if connected:
@@ -210,6 +226,8 @@ class LiveBackend:
             state = m.HALTED
         elif not engine._listening:
             state = m.STARTING
+        elif connecting:
+            state = m.STARTING
         elif not tg_ok or (not dry and not connected):
             state = m.ERROR
         else:
@@ -218,14 +236,16 @@ class LiveBackend:
         return m.Snapshot(
             mode=self.mode, engine=state, paused=paused,
             telegram="TG CONNECTED" if tg_ok else "TG DISCONNECTED",
-            mt5="MT5 NOT USED (DRY RUN)" if dry else ("MT5 CONNECTED" if connected else "MT5 DISCONNECTED"),
+            mt5="MT5 NOT USED (DRY RUN)" if dry else "MT5 CONNECTING" if connecting else (
+                "MT5 CONNECTED" if connected else "MT5 DISCONNECTED"),
             balance=balance, currency=currency, day_pct=day_pct, open_pl=open_pl,
             active_trades=active, received=received, executed=executed, failed=failed,
             signals=rows, channels=self._channels(),
             running_values=tuple(
                 (k, str(getattr(cfg, k))) for k in _running_keys() if hasattr(cfg, k)
             ),
-            detail="DRY RUN: no orders reach MT5." if dry else "",
+            detail="DRY RUN: no orders reach MT5." if dry else "" if connected or connecting else
+            f"MT5 is not connected. {mt5_link.HELP}",
         )
 
     def _signal_rows(self):

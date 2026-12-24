@@ -14,7 +14,7 @@ from tests.fake_broker import DIGITS, PIP, FakeBroker
 from trade_ledger import TradeLedger
 
 CHAT, US30_CHAT = -1001234567890, -1001209897023
-ENTRY = {"XAUUSD.s": 3600.0, "BTCUSD": 98000.0, "BTCXAU": 13.0, "DJ30.s": 45000.0}
+ENTRY = {"XAUUSD.s": 3600.0, "BTCUSD": 98000.0, "BTCXAU": 13.0, "DJ30.r": 45000.0}
 NAME = {"XAUUSD.s": "XAUUSD", "BTCUSD": "BTCUSD", "BTCXAU": "BTCXAU"}
 ZONED = [("XAUUSD.s", "BUY"), ("XAUUSD.s", "SELL"), ("BTCUSD", "BUY"), ("BTCUSD", "SELL"),
          ("BTCXAU", "BUY"), ("BTCXAU", "SELL")]
@@ -212,16 +212,16 @@ def us30_signal(direction, msg_entry=45050):
 
 
 async def open_us30(rig, direction):
-    rig.broker.price("DJ30.s", 45000)
+    rig.broker.price("DJ30.r", 45000)
     await rig.send(500, us30_signal(direction), chat=US30_CHAT)
-    orders = {o.type: o.ticket for o in rig.broker.orders_get(symbol="DJ30.s")}
+    orders = {o.type: o.ticket for o in rig.broker.orders_get(symbol="DJ30.r")}
     assert len(orders) == 2
     entry = 45050 if direction == "BUY" else 44950
-    ENTRY["DJ30.s"] = entry
-    rig.move("DJ30.s", direction, 0)
+    ENTRY["DJ30.r"] = entry
+    rig.move("DJ30.r", direction, 0)
     rig.broker.fill(orders[4 if direction == "BUY" else 5])
     await rig.tick()
-    return rig.positions("DJ30.s")
+    return rig.positions("DJ30.r")
 
 
 @pytest.mark.asyncio
@@ -230,11 +230,11 @@ async def test_us30_fill_oco_breakeven_trailing_restart_and_pause(rig, direction
     (position,) = await open_us30(rig, direction)
     assert not rig.broker.orders, "the opposite stop was not cancelled"
     first_sl, first_tp, sent = position.sl, position.tp, len(rig.broker.entries())
-    rig.move("DJ30.s", direction, 25)
+    rig.move("DJ30.r", direction, 25)
     await rig.tick()
     assert position.sl == first_sl
     entry_gate.set_paused(True)
-    rig.move("DJ30.s", direction, 72)
+    rig.move("DJ30.r", direction, 72)
     await rig.tick()
     assert better(direction, position.sl, position.price_open)
     assert position.tp != first_tp and better(direction, position.tp, first_tp)
@@ -243,7 +243,7 @@ async def test_us30_fill_oco_breakeven_trailing_restart_and_pause(rig, direction
     best = position.sl
     rig.restart()
     for pips in (90, 45, 80):
-        rig.move("DJ30.s", direction, pips)
+        rig.move("DJ30.r", direction, pips)
         await rig.tick()
         assert better(direction, position.sl, best)
         best = position.sl
@@ -269,7 +269,7 @@ async def test_all_four_instruments_are_managed_independently(rig):
     await open_us30(rig, "BUY")
     stops = {p.ticket: p.sl for p in rig.broker.positions.values()}
     moved = []
-    for symbol in ("XAUUSD.s", "BTCUSD", "BTCXAU", "DJ30.s"):
+    for symbol in ("XAUUSD.s", "BTCUSD", "BTCXAU", "DJ30.r"):
         rig.move(symbol, "BUY", 72)
         await rig.tick()
         moved.append(symbol)
@@ -350,8 +350,17 @@ def test_orders_that_do_not_fit_free_margin_are_rejected_unchanged(rig, symbol):
 @pytest.mark.real_margin
 def test_missing_broker_figures_block_and_us30_stops_count_once(rig, monkeypatch):
     rig.broker.margin_free = 110.0
-    assert rig.ex.place_stop_order("DJ30.s", "SELL", 44950, lot=0.1)
-    assert rig.ex.place_stop_order("DJ30.s", "BUY", 45050, lot=0.1), "one-cancels-other counted twice"
+    assert rig.ex.place_stop_order("DJ30.r", "SELL", 44950, lot=0.1)
+    assert rig.ex.place_stop_order("DJ30.r", "BUY", 45050, lot=0.1), "one-cancels-other counted twice"
     monkeypatch.setattr(rig.broker, "order_calc_margin", lambda *a: None)
     assert rig.ex.execute_market_order("XAUUSD.s", "BUY", lot=0.01) is None
     assert "could not calculate" in rig.ex.last_error
+
+
+def test_shipped_us30_symbol_is_dj30_r(rig):
+    from dynamic_risk import read_dynamic_risk_policy
+
+    assert config.US30_SYMBOL == "DJ30.r" and rig.ex.resolve_symbol("DJ30.r") == "DJ30.r"
+    assert rig.ex.get_pip_size("DJ30.r") == 1.0
+    scaled, base = rig.ex._get_dynamic_risk_policy("DJ30.r"), read_dynamic_risk_policy(config)
+    assert scaled.trail_min_dollars == pytest.approx(10 * base.trail_min_dollars)

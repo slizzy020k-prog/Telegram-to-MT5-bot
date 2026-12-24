@@ -38,6 +38,9 @@ class ChannelInfo:
     avatar: Optional[bytes] = None
 
 
+OPERATION_TIMEOUT = 30.0  # seconds; then the screen says Telegram did not answer
+
+
 def _default_client(session: str, api_id: int, api_hash: str) -> Any:
     from telethon import TelegramClient
 
@@ -52,7 +55,7 @@ def friendly(exc: BaseException) -> str:
              "PasswordHashInvalidError": "That password is not correct.",
              "PhoneNumberInvalidError": "Telegram does not recognise that phone number.",
              "ApiIdInvalidError": "Telegram rejected the API ID / API Hash pair.",
-             "TimeoutError": "Telegram did not answer in time."}
+             "TimeoutError": "Telegram did not answer in time. Check your connection and try again."}
     if name == "FloodWaitError":
         return f"Telegram asks you to wait {getattr(exc, 'seconds', '?')} seconds before trying again."
     if name == "OperationalError":
@@ -118,7 +121,7 @@ class TelegramService:
         async def guarded() -> None:
             try:
                 async with self._lock:
-                    await asyncio.wait_for(work(), 60)
+                    await asyncio.wait_for(work(), OPERATION_TIMEOUT)
             except Exception as exc:
                 message = str(exc) if isinstance(exc, SetupError) else friendly(exc)
                 self.state = replace(self.state, detail=message)

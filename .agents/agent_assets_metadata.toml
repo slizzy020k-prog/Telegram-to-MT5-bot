@@ -280,3 +280,45 @@ mtime_ms = 1798090233071
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/7ed2cc49-b3e4-41d9-b08f-6e75a4d3b64e/51f5723b-ceca-4110-a6c7-6c5b47b0c430"
 storage_version_token = "1798090267836936"
 content_type = "image/png"
+
+[[outputs]]
+id = "RiXCLL_s0XhqAtwZx9CqC"
+uri = "file://docs/development/screens/risk-lot-cap.png"
+type = "image"
+title = "Lot cap view"
+description = "Test data from a fake broker on Linux"
+logical_id = "fd9c2db3-0245-4014-9d25-fbe3f80ba952"
+content_hash = "sha256:0e55a9e1d5a312ecb57880c1791894ff8454cb1d0e7b0ad5299513cddc7cd30b"
+size = 344714
+mtime_ms = 1798091913347
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/fd9c2db3-0245-4014-9d25-fbe3f80ba952/e8638610-5330-4c51-873b-831be5dbe44f"
+storage_version_token = "1798091932218443"
+content_type = "image/png"
+
+[[outputs]]
+id = "durivaYKjBsfrhlOHpVlB"
+uri = "file://docs/development/screens/risk-positions.png"
+type = "image"
+title = "Positions view"
+description = "Test data from a fake broker on Linux"
+logical_id = "6289656b-dae5-42bd-8546-3776236d7d81"
+content_hash = "sha256:6e968b32aac745a678f4c66fa703455399d9b203d9602ba3416ee6fda7b6742e"
+size = 374598
+mtime_ms = 1798091913350
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/6289656b-dae5-42bd-8546-3776236d7d81/7819720a-0f58-4bab-b71c-2cb541ec43a5"
+storage_version_token = "1798091932650346"
+content_type = "image/png"
+
+[[outputs]]
+id = "zdLgTLx1ATupsP8dvlqwJ"
+uri = "file://docs/development/screens/risk-policy.png"
+type = "image"
+title = "Policy view"
+description = "Test data from a fake broker on Linux"
+logical_id = "c1db9e03-bd52-4389-8058-ab2e510d80ac"
+content_hash = "sha256:2827611490831e08f5437c982ece81bb71a851ebcc29fb3db30e58471ed82b42"
+size = 353888
+mtime_ms = 1798091913352
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/c1db9e03-bd52-4389-8058-ab2e510d80ac/35bf9215-7ae8-402d-9346-45341c3e74a5"
+storage_version_token = "1798091933105419"
+content_type = "image/png"

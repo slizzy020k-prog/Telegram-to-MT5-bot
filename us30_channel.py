@@ -754,10 +754,10 @@ def compute_us30_auto_lot(
     vol_step: float = 0.1,
     vol_max: float = 500.0,
 ) -> float:
-    """Scale US30/DJ30.s lot size linearly from account balance using the Gold Risk Guide ladder.
+    """Scale US30/DJ30.r lot size linearly from account balance using the Gold Risk Guide ladder.
 
     Gold ladder: £50->0.01, £100->0.02, £200->0.04, £500->0.09, £1000->0.19 (uncapped).
-    Multiplied by (vol_min / 0.01) so DJ30.s (vol_min=0.1) scales 10x: £100->0.2, £200->0.4, etc.
+    Multiplied by (vol_min / 0.01) so DJ30.r (vol_min=0.1) scales 10x: £100->0.2, £200->0.4, etc.
     """
     from mt5_executor import calculate_risk_guide_thresholds
 

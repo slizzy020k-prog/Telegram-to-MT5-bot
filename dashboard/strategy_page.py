@@ -16,6 +16,7 @@ from typing import Callable
 
 import customtkinter as ctk
 
+from instruments import mentions_btcxau
 from dashboard import analytics as an, strategy as lab, theme as t, widgets as w
 
 VIEWS = ("Replay", "Results", "Compare", "Diagnostics")
@@ -152,7 +153,10 @@ class StrategyPage:
             self.paint()
             return
         start, end = min(s["time"] for s in signals) - 7200, max(s["time"] for s in signals) + 2 * 86400
-        symbol = "BTCUSD" if all("BTC" in s["text"].upper() for s in signals) else "XAUUSD"
+        if all(mentions_btcxau(s["text"]) for s in signals):
+            symbol = "BTCXAU"
+        else:
+            symbol = "BTCUSD" if all("BTC" in s["text"].upper() for s in signals) else "XAUUSD"
         path = self.controller.store.data_dir / f"lab_history_{symbol}.csv"
 
         def done(result, error) -> None:
@@ -426,6 +430,8 @@ class StrategyPage:
                      t.GREEN, "lab-eq", tag)
         w.line_chart(c, (mid + 4, top, x1, chart_bottom), "DRAWDOWN", an.drawdown(line), t.RED, "lab-dd", tag)
         table_top = chart_bottom + 6
+        left_out = "May differ from the live copier: " + " ".join(run["not_modelled"])
+        table_top += self._wrap(x0 + 4, table_top, x1 - x0 - 8, left_out, 9, t.AMBER, tags=tag) + 4
         if run.get("split"):
             parts = (("Development", [x for x in trades if x.opened < run["split"]]),
                      ("Out-of-sample", [x for x in trades if x.opened >= run["split"]]))
@@ -467,8 +473,7 @@ class StrategyPage:
         w.pairs(c, (x0 + 14, y0 + 34, x1 - 14, half - 10), run["diagnostics"] or [("Not enough data", "—")], tag, 22)
         w.frame(c, (x0, half + 6, x1, y1), "WHAT THIS RUN ASSUMED", t.AMBER, tag)
         y = half + 36
-        extra = ["Not modelled: runner stages, later channel messages, staged entry, spread pauses, daily limits."]
-        for note in [*run["notes"], *extra]:
+        for note in [*run["notes"], *(f"Not included: {x}" for x in run["not_modelled"])]:
             if y > y1 - 20:
                 break
             y += self._wrap(x0 + 14, y, x1 - x0 - 28, note, 10, t.TEXT, tags=tag) + 4
@@ -491,6 +496,8 @@ def export_run(path: str, run: dict) -> None:
             writer.writerow(("setting", name, an.csv_safe(value)))
         for note in run["notes"]:
             writer.writerow(("note", an.csv_safe(note)))
+        for item in run.get("not_modelled", ()):
+            writer.writerow(("not included", an.csv_safe(item)))
         writer.writerow(fields)
         for row in run["rows"]:
             writer.writerow([an.csv_safe(time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(row[n]))

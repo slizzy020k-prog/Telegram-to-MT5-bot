@@ -35,8 +35,8 @@ def executor(capital=None):
 
 @pytest.mark.parametrize("text", ["BTCXAU BUY NOW", "BTC/XAU BUY NOW", "BTC XAU SELL NOW",
                                   "btcxau sell limit 13.05000\nSL 13.08000\nTP1 13.03000"])
-def test_btcxau_is_never_read_as_gold_or_bitcoin_while_disabled(text):
-    assert config.BTCXAU_TRADING_ENABLED is False
+def test_btcxau_is_never_read_as_gold_or_bitcoin_while_disabled(monkeypatch, text):
+    monkeypatch.setattr(config, "BTCXAU_TRADING_ENABLED", False)
     assert parser.parse_message(text, log_output=False) is None
 
 
@@ -65,7 +65,8 @@ def test_pip_sizes(enabled):
     assert ex.get_symbol_info("BTCXAU").digits == 5
 
 
-def test_disabled_btcxau_cannot_be_ordered():
+def test_disabled_btcxau_cannot_be_ordered(monkeypatch):
+    monkeypatch.setattr(config, "BTCXAU_TRADING_ENABLED", False)
     ex = executor()
     assert ex.execute_market_order("BTCXAU", "BUY", 0.01) is None
     assert ex.place_limit_order("BTCXAU", "BUY", 12.99, 0.01) is None

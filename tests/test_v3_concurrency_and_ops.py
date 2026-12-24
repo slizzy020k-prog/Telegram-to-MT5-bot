@@ -215,7 +215,7 @@ def test_startup_checks_validation_and_single_instance_lock_contention(tmp_path)
     )
     proc = subprocess.run(
         [sys.executable, "-c", probe_code],
-        cwd=str(config.BASE_DIR),
+        cwd=str(Path(__file__).resolve().parent.parent),  # not config.BASE_DIR, which tests may change
         capture_output=True,
         text=True,
         timeout=15,
