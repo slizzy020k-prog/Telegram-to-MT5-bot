@@ -141,6 +141,8 @@ class MarketSnapshot:
     refresh_ms: int = 500
     simulated: bool = False
     server_offset: int = 0  # broker server clock minus UTC, seconds
+    latency_ms: Optional[float] = None  # one MT5 status request
+    poll_ms: Optional[float] = None     # one full market data refresh
 
     def quote(self, key: str) -> Quote:
         return next(q for q in self.quotes if q.key == key)
@@ -415,8 +417,10 @@ class Mt5Source:
             return MarketSnapshot(link=ERROR if self.error else DISCONNECTED, detail=self.error,
                                   chart_key=chart_key, timeframe=timeframe, created=time.time())
         feed_ok, detail = True, ""
+        started, latency = time.perf_counter(), None
         try:
             terminal = self._call("terminal_info")
+            latency = 1000 * (time.perf_counter() - started)
             feed_ok = terminal is not None and bool(getattr(terminal, "connected", False))
             if terminal is not None:
                 self._reconnect_wait = self.reconnect_first
@@ -453,6 +457,7 @@ class Mt5Source:
             chart_key=chart_key, timeframe=timeframe,
             candles=tuple(self._candles.get((chart_key, timeframe), ())),
             equity_history=tuple(self._history), created=time.time(), server_offset=self._server_offset(),
+            latency_ms=latency, poll_ms=1000 * (time.perf_counter() - started),
         )
 
     def _server_offset(self) -> int:

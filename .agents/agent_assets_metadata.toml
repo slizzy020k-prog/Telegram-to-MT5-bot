@@ -182,3 +182,31 @@ mtime_ms = 1798087995512
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/d9b86285-9a4f-49f0-b6b8-06f4f0f570e8/97c2af27-3658-4c07-bf26-e44b2fbe29e6"
 storage_version_token = "1798088007275049"
 content_type = "image/png"
+
+[[outputs]]
+id = "UCS73oOnkTCv7eMdQPYeg"
+uri = "file://docs/development/screens/strategy-lab-results.png"
+type = "image"
+title = "Strategy Lab: results"
+description = "Made-up data, Linux test run"
+logical_id = "46fd8e85-73d5-4791-aaaf-96d6da7f2ea6"
+content_hash = "sha256:3a603070132da01d34edb677e770c74c1f1675b8f4ad0896db0a03d53cdae035"
+size = 434315
+mtime_ms = 1798088569997
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/46fd8e85-73d5-4791-aaaf-96d6da7f2ea6/08a38e61-60f2-4d56-9a68-f5e08ce38e1c"
+storage_version_token = "1798088582450679"
+content_type = "image/png"
+
+[[outputs]]
+id = "fB9L6tJ1Hkez835bCNiN2"
+uri = "file://docs/development/screens/providers-compare.png"
+type = "image"
+title = "Provider comparison"
+description = "Made-up data, Linux test run"
+logical_id = "d0af5f93-188d-431b-a57a-7a40a33c7bf8"
+content_hash = "sha256:d51a32e9580ec01d5f7fc44bbd6c013d01572e7abff5edca607afb57d87d056a"
+size = 290146
+mtime_ms = 1798088558939
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/d0af5f93-188d-431b-a57a-7a40a33c7bf8/193c49a4-878e-4f59-a261-eed37d6f1943"
+storage_version_token = "1798088582940015"
+content_type = "image/png"

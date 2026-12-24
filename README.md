@@ -370,6 +370,14 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 ### Signal providers
 * Channels & Groups has Performance and Compare tabs. A trade counts for a provider only when its chat ID is saved, or, for US30, when broker history shows the comment the US30 handler writes (last 90 days, MT5 connected, live only).
 
+### Profiles & Preferences
+* **Broker accounts:** one account is active at a time, each with its own symbols, risk settings, channels, trade state and trade ledger. Switching needs the engine stopped and the app reopened; a saved MT5 password is cleared. The audit trail is shared between profiles.
+* **Strategy profiles:** saving, comparing, exporting and importing change nothing. Apply writes to `.env` with the engine stopped.
+* **Backups** (`backups/` in the data folder) are checksummed and never contain passwords, API keys, phone numbers or Telegram sessions. Trade state is restored only when you ask, with MT5 connected.
+* **Tray and notifications** (Windows, off by default). Minimising to the tray keeps the engine running; closing the window exits it. Positions are never closed on exit.
+* **Updates:** checks published GitHub releases only; nothing is downloaded or installed automatically.
+* **Health:** System Logs has a Health view. Telegram latency is not measured.
+
 ### Reliability
 * **Audit trail:** while the engine runs (dashboard or `python main.py`), signals, broker requests and answers, closed trades and the engine's own decision messages are saved in `audit.db` in the data folder. Export it from System Logs. It never delays or stops trading; if it cannot be written, trading continues.
 * **Connection watch:** losses and recoveries of Telegram and MT5 are logged and shown in a banner. Nothing is restarted or unpaused for you. MT5 market data retries after 5 s, doubling to 60 s.

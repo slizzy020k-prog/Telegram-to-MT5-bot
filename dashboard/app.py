@@ -23,12 +23,13 @@ from dashboard.intelligence_page import IntelligencePage
 from dashboard.market_intel_page import MarketIntelPage
 from dashboard.strategy_page import StrategyPage
 from dashboard.providers_page import ProvidersPage
+from dashboard.profiles_page import ProfilesPage
 from dashboard.pages import PagesMixin
 
 NAV = (("TRADING", ("Dashboard", "Market Watch")),
        ("ANALYTICS", ("Performance Analytics", "Strategy Lab")),
        ("INTELLIGENCE", ("Trade Intelligence", "Market Intelligence", "Channels & Groups")),
-       ("CONFIGURATION", ("Symbol Mapping", "Risk Settings", "Connection & Setup")),
+       ("CONFIGURATION", ("Symbol Mapping", "Risk Settings", "Connection & Setup", "Profiles & Preferences")),
        ("SYSTEM", ("System Logs",)))
 PAGES = tuple(name for _, names in NAV for name in names)
 ICONS = {"Dashboard": 0, "Market Watch": 1, "Channels & Groups": 2, "Symbol Mapping": 3, "Risk Settings": 4,
@@ -148,7 +149,7 @@ class LogConsole(ctk.CTkFrame):
         self.redraw()
 
 
-class DashboardApp(ProvidersPage, StrategyPage, MarketIntelPage, IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
+class DashboardApp(ProfilesPage, ProvidersPage, StrategyPage, MarketIntelPage, IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
     def __init__(self, controller: CopierController, confirm: Optional[Callable[[str, str], bool]] = None,
                  poll_ms: int = 250):
         ctk.set_appearance_mode("dark")
@@ -250,6 +251,7 @@ class DashboardApp(ProvidersPage, StrategyPage, MarketIntelPage, IntelligencePag
         self._build_market_intel()
         self._build_strategy()
         self._build_providers()
+        self._build_profiles()
         self._toast_until, self._toast_text = 0.0, ""
         self._alerts_at = 0.0
 
@@ -283,7 +285,7 @@ class DashboardApp(ProvidersPage, StrategyPage, MarketIntelPage, IntelligencePag
         self.chart.box = None
         self.chart.reset_view()
         self._regions.clear()
-        for widget in (self.console, self.log_view, *self._page_widgets):
+        for widget in (self.console, self.log_view, self.overlay_menu, *self._page_widgets):
             widget.place_forget()
         pixels = (max(1, int(W * self.k)), max(1, int(H * self.k)))
         c.create_image(0, 0, image=c.photo(("backdrop", pixels), backdrop(*pixels)), anchor="nw")
@@ -295,7 +297,8 @@ class DashboardApp(ProvidersPage, StrategyPage, MarketIntelPage, IntelligencePag
          "Performance Analytics": self._layout_analytics,
          "Trade Intelligence": self._layout_intelligence,
          "Market Intelligence": self._layout_market_intel,
-         "Strategy Lab": self._layout_strategy}[self.current_page](202, 70, W - 12, H - 12)
+         "Strategy Lab": self._layout_strategy,
+         "Profiles & Preferences": self._layout_profiles}[self.current_page](202, 70, W - 12, H - 12)
         self.paint()
 
     def _draw_chrome(self, W, H):
@@ -438,6 +441,8 @@ class DashboardApp(ProvidersPage, StrategyPage, MarketIntelPage, IntelligencePag
         if now - self._alerts_at >= 5:
             self._alerts_at = now
             messages = self.controller.market_alerts()
+            for message in messages:
+                self.notifier.notify("market", message)
             if messages:
                 self.show_toast("  ·  ".join(messages[:2]) + (f"  (+{len(messages) - 2} more in System Logs)"
                                                              if len(messages) > 2 else ""))
@@ -519,11 +524,16 @@ class DashboardApp(ProvidersPage, StrategyPage, MarketIntelPage, IntelligencePag
     def close(self) -> None:
         if self._closing:
             return
-        if self.controller.engine_alive and not self.confirm(
-                "Close dashboard", "The copier is running. Closing stops it. Positions and pending orders are "
-                                   "NOT closed, but they will no longer be managed. Close?"):
+        market = self.controller.get_market_snapshot()
+        managed = 0 if self.controller.simulation else sum(p.bot for p in market.positions or ())
+        if (self.controller.engine_alive or managed) and not self.confirm(
+                "Close dashboard",
+                ("The copier is running. Closing stops it. " if self.controller.engine_alive else "")
+                + (f"{managed} copier position(s) are open. " if managed else "")
+                + "Positions and pending orders are NOT closed, but they will no longer be managed. Close?"):
             return
         self._closing = True
+        self.tray.stop()
         self.controller.shutdown()
         self._finish_close(time.monotonic() + 30)
 
@@ -576,6 +586,7 @@ class DashboardApp(ProvidersPage, StrategyPage, MarketIntelPage, IntelligencePag
         snap, market = self.controller.get_dashboard_snapshot(), self.controller.get_market_snapshot()
         self.controller.check_links(snap, market)
         self._show_alerts()
+        self.service_tray()
         self.render(snap, market)
 
     def render(self, snap: m.Snapshot, market: Optional[md.MarketSnapshot] = None) -> None:
@@ -681,7 +692,8 @@ class DashboardApp(ProvidersPage, StrategyPage, MarketIntelPage, IntelligencePag
                    "Performance Analytics": self._paint_analytics,
                    "Trade Intelligence": self._paint_intelligence,
                    "Market Intelligence": self._paint_market_intel,
-                   "Strategy Lab": self._paint_strategy}.get(self.current_page)
+                   "Strategy Lab": self._paint_strategy,
+                   "Profiles & Preferences": self._paint_profiles}.get(self.current_page)
         if painter:
             painter()
 

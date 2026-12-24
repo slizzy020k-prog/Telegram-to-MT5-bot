@@ -34,6 +34,10 @@ venv/
 # Desktop dashboard preferences and Windows build output
 dashboard_config.json
 audit.db*
+backups/
+profiles/
+broker_profiles.json
+strategy_profiles.json
 market_intel_cache.json
 market_intel_settings.json
 skipped_signals.json

@@ -254,6 +254,16 @@ class SettingsStore:
     def save_disabled_channels(self, chat_ids: List[str]) -> None:
         self._save_pref("disabled_channels", sorted(chat_ids))
 
+    def preferences(self) -> dict:
+        try:
+            saved = json.loads(self.prefs_path.read_text(encoding="utf-8")).get("preferences", {})
+        except (FileNotFoundError, ValueError, AttributeError):
+            return {}
+        return dict(saved) if isinstance(saved, dict) else {}
+
+    def save_preferences(self, value: dict) -> None:
+        self._save_pref("preferences", dict(value))
+
     def refresh_ms(self) -> int:
         try:
             return int(json.loads(self.prefs_path.read_text(encoding="utf-8")).get("market_refresh_ms", 500))
