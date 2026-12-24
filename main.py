@@ -4674,12 +4674,65 @@ async def _process_pre_tp1_or_backstop_tick(msg_id: str, sig: Dict[str, Any]) ->
 
 
 _manual_atr_states: Dict[int, Dict[str, Any]] = {}
+_manual_atr_loaded = False
+
+
+def _manual_state_path() -> Path:
+    return Path(getattr(config, "STATE_FILE_PATH", STATE_FILE_PATH)).parent / "manual_atr_state.json"
+
+
+def _load_manual_atr_states() -> None:
+    global _manual_atr_loaded
+    if _manual_atr_loaded:
+        return
+    _manual_atr_loaded = True
+    try:
+        p = _manual_state_path()
+        if p.exists():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if str(k).isdigit() and isinstance(v, dict):
+                        _manual_atr_states[int(k)] = v
+    except Exception as exc:
+        logger.debug(f"Could not load manual_atr_state.json: {exc}")
+
+
+def _save_manual_atr_states() -> None:
+    try:
+        p = _manual_state_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = {str(k): v for k, v in _manual_atr_states.items()}
+        p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    except Exception as exc:
+        logger.debug(f"Could not save manual_atr_state.json: {exc}")
+
+
+def _recover_position_peak(symbol: str, direction: str, open_ts: Any, entry_px: float) -> Optional[float]:
+    """Recover true peak high/low from MT5 M1 bars since open_ts so restarts preserve MFE."""
+    try:
+        if executor.dry_run or not executor.is_connected() or not open_ts:
+            return None
+        import MetaTrader5 as _mt5
+        start_dt = datetime.fromtimestamp(float(open_ts), tz=timezone.utc)
+        end_dt = datetime.now(timezone.utc) + timedelta(minutes=5)
+        rates = _mt5.copy_rates_range(symbol, _mt5.TIMEFRAME_M1, start_dt, end_dt)
+        if rates is None or len(rates) == 0:
+            return None
+        if str(direction).upper() == "BUY":
+            pk = max(float(r["high"]) for r in rates)
+            return pk if pk > entry_px else None
+        pk = min(float(r["low"]) for r in rates)
+        return pk if pk < entry_px else None
+    except Exception:
+        return None
 
 
 async def _process_manual_positions_atr_tick() -> None:
-    """Auto-set SL/TP if missing, arm 30-pip BE, and run Dynamic ATR SL & TP trailing on manual human MT5 positions."""
+    """Auto-set SL/TP if missing, arm BE, and run Dynamic ATR SL & TP trailing on manual human MT5 positions."""
     if not bool(getattr(config, "MANAGE_MANUAL_TRADES_ATR", False)):
         return
+    _load_manual_atr_states()
     manual_positions_all = await _mt5_call(executor.get_manual_positions, None)
     manual_positions = [
         p for p in (manual_positions_all or [])
@@ -4787,6 +4840,12 @@ async def _process_manual_positions_atr_tick() -> None:
                     }
                 },
             }
+            rec_peak = await _mt5_call(
+                _recover_position_peak, pos_sym, pos_dir, getattr(pos, "time", None), entry_px
+            )
+            if rec_peak is not None:
+                sig["layers"]["L1"]["atr_peak_price"] = round(float(rec_peak), digits)
+                sig["dynamic_atr_trail"] = {"peak_price": round(float(rec_peak), digits)}
             _manual_atr_states[t_int] = sig
         else:
             lv = sig["layers"]["L1"]
@@ -4798,6 +4857,8 @@ async def _process_manual_positions_atr_tick() -> None:
             if cur_tp > 0.0:
                 lv["tp"] = cur_tp
         await _mt5_call(executor.evaluate_dynamic_atr_engine, sig)
+    if manual_positions is not None:
+        _save_manual_atr_states()
 
 
 async def handle_us30_channel_message(event: Any) -> None:
