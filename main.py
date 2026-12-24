@@ -1089,7 +1089,7 @@ async def _record_signal_to_ledger(
             exit_reason=exit_reason,
             currency=currency,
             dry_run=executor.dry_run,
-            extra={"server_date": srv_date},
+            extra={"server_date": srv_date, "account": str(config.MT5_LOGIN or "")},
             profit_currency_rate=profit_currency_rate,
         )
         sig["ledger_recorded"] = True

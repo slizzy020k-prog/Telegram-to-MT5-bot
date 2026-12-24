@@ -5,7 +5,7 @@ import os
 from PyInstaller.utils.hooks import collect_all
 
 datas, binaries, hiddenimports = [], [], []
-for package in ("customtkinter", "MetaTrader5", "numpy"):
+for package in ("customtkinter", "MetaTrader5", "numpy", "tzdata"):
     d, b, h = collect_all(package)
     datas += d
     binaries += b
