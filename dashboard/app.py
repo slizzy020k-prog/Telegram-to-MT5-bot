@@ -15,7 +15,8 @@ import customtkinter as ctk
 from dashboard import __version__, market as md, models as m, theme as t
 from dashboard.chart import Chart, price_text
 from dashboard.controller import CopierController
-from dashboard.neon import NeonButton, Surface, TextHandle, backdrop, mix
+from dashboard.neon import (NeonButton, Surface, TextHandle, backdrop, bar_image, brand_image, gauge_image,
+                            mix)
 from dashboard.settings_store import RISK_FIELDS, SYMBOL_FIELDS
 
 PAGES = ("Dashboard", "Market Watch", "Channels & Groups", "Symbol Mapping", "Risk Settings", "System Logs")
@@ -45,8 +46,7 @@ def _label(master, text="", size=13, color=t.TEXT, bold=False, **kwargs):
 
 class LogConsole(ctk.CTkFrame):
     def __init__(self, master, searchable: bool = False):
-        super().__init__(master, fg_color=t.CONSOLE, border_color=mix(t.CONSOLE, t.VIOLET, .5), border_width=1,
-                         corner_radius=10, bg_color=t.PANEL_BOTTOM)
+        super().__init__(master, fg_color=t.CONSOLE, border_width=0, corner_radius=8, bg_color=t.CONSOLE)
         self.pack_propagate(False)
         self.entries: list = []
         bar = ctk.CTkFrame(self, fg_color="transparent")
@@ -263,44 +263,39 @@ class DashboardApp(ctk.CTk):
         self.paint()
 
     def _draw_chrome(self, W, H):
-        c = self.canvas
-        c.create_rectangle(0, 0, W * self.k, 58 * self.k, fill=t.BG_2, outline="")
+        c, k = self.canvas, self.k
+        header = (int(W * k), int(58 * k))
+        c.picture(0, 0, ("header", header), bar_image(*header, False))
         for x0, x1, color in ((0, W / 3, t.CYAN), (W / 3, W * 2 / 3, t.VIOLET), (W * 2 / 3, W, t.MAGENTA)):
-            c.neon_line([(x0, 58), (x1, 58)], color, 1.2)
-        hexagon = [(45, 29), (37.5, 42), (22.5, 42), (15, 29), (22.5, 16), (37.5, 16), (45, 29)]
-        c.neon_line(hexagon, t.CYAN, 2)
-        c.neon_line([(23, 35), (29, 27), (32, 32), (38, 23)], t.GREEN, 2)
-        first = c.glow_text(54, 11, "TELEGRAM", 16, t.TEXT, t.CYAN)
-        end = c.bbox(first)[2] / self.k - 6
-        c.neon_line([(end, 22), (end + 14, 22)], t.CYAN, 1.6)
-        c.neon_line([(end + 9, 18), (end + 14, 22), (end + 9, 26)], t.CYAN, 1.6)
-        c.glow_text(end + 18, 11, "MT5", 16, t.TEXT, t.CYAN)
-        c.text(55, 34, "C O P I E R   T E R M I N A L", 8.5, t.CYAN, True)
-        c.create_rectangle(0, 59 * self.k, 190 * self.k, H * self.k, fill=t.BG_2, outline="")
-        c.seg([(190, 59), (190, H)], mix(t.BG, t.VIOLET, .6))
+            c.neon_line([(x0, 58), (x1, 58)], color, 1.6)
+        c.seg([(0, 61), (W, 61)], "#02030A", 3)
+        brand = brand_image(k)
+        c.picture(0, 0, ("brand", k), brand, tags=("brand",))
+        self._brand_width = brand.width / k
+        side = (int(190 * k), int((H - 62) * k))
+        c.picture(0, 62, ("sidebar", side), bar_image(*side, True))
+        c.seg([(190, 62), (190, H)], mix("#8FA6DD", t.VIOLET, .5), 1.4)
+        c.seg([(193, 62), (193, H)], "#02030A", 3)
         for i, name in enumerate(PAGES):
-            y = 68 + i * 38
             button = self.nav[name]
             button.accent = t.CYAN if name == self.current_page else t.DIM
-            button.draw((12, y, 178, y + 32))
-            if name == self.current_page:
-                c.neon_line([(12, y + 7), (12, y + 25)], t.CYAN, 3)
-        compact = H < 730
-        top = 300 if compact else 330
-        bottom = min(H - 114, top + 26 + 4 * 31 + 40)
-        c.panel((10, top, 180, bottom), t.VIOLET, glow=60)
+            y = 72 + i * 38
+            button.draw((12, y, 178, y + 31))
+        top = 308
+        bottom = min(H - 126, top + 28 + 4 * 31 + 42)
+        c.panel((10, top, 180, bottom), t.VIOLET, glow=80)
         c.text(22, top + 9, "QUICK CONTROLS", 9.5, t.VIOLET, True)
-        step = min(31, (bottom - top - 58) / 4)
-        self._quick_at = (top + 26, step)
-        self.quick_button.draw((20, bottom - 32, 170, bottom - 8))
-        self.mt5_button.draw((10, H - 104, 180, H - 74))
-        self.status_button.draw((10, H - 66, 180, H - 10))
+        step = min(31, (bottom - top - 60) / 4)
+        self._quick_at = (top + 27, step)
+        self.quick_button.draw((20, bottom - 31, 170, bottom - 9))
+        self.mt5_button.draw((12, H - 114, 178, H - 86))
+        self.status_button.draw((10, H - 74, 180, H - 12))
 
     def _layout_dashboard(self, x0, y0, x1, y1):
         c = self.canvas
         compact = self.H < 730
-        width = (x1 - x0 - 20) / 3
-        self._kpi_boxes = [(x0 + i * (width + 10), y0, x0 + i * (width + 10) + width, y0 + 104) for i in range(3)]
+        width = (x1 - x0 - 28) / 3
+        self._kpi_boxes = [(x0 + i * (width + 14), y0 + 2, x0 + i * (width + 14) + width, y0 + 106) for i in range(3)]
         for i, (box, accent) in enumerate(zip(self._kpi_boxes, (t.CYAN, t.GREEN, t.VIOLET))):
             c.panel(box, accent, 14, 130)
             c.text(box[0] + 16, box[1] + 11, ("ACCOUNT BALANCE", "FLOATING P/L", "SIGNALS TODAY")[i], 9.5,
@@ -308,23 +303,26 @@ class DashboardApp(ctk.CTk):
             outline = c.round_rect((box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2), 16, outline="", width=2)
             self._hover_boxes.append((box, outline, accent))
         c.text(x0 + 2, y0 + 116, "MARKET WATCH", 11, t.TEXT, True)
-        card_top, card_h = y0 + 134, 126 if compact else 166
-        card_w = (x1 - x0 - 30) / 4
-        self._card_boxes = [(x0 + i * (card_w + 10), card_top, x0 + i * (card_w + 10) + card_w, card_top + card_h)
+        card_top, card_h = y0 + 136, 128 if compact else 172
+        card_w = (x1 - x0 - 36) / 4
+        self._card_boxes = [(x0 + i * (card_w + 12), card_top, x0 + i * (card_w + 12) + card_w, card_top + card_h)
                             for i in range(4)]
         terminal_h = max(108, min(170, self.H * .19))
-        table = self._table_box = (x0, card_top + card_h + 12, x1, y1 - terminal_h - 10)
+        table = self._table_box = (x0, card_top + card_h + 16, x1, y1 - terminal_h - 14)
         c.panel(table, t.CYAN)
         c.text(x0 + 16, table[1] + 12, "LIVE SIGNAL EXECUTIONS", 11.5, t.TEXT, True)
         self.pause_button.draw((x1 - 134, table[1] + 7, x1 - 10, table[1] + 33))
         self.stop_button.draw((x1 - 254, table[1] + 7, x1 - 142, table[1] + 33))
         self.simulate_button.draw((x1 - 396, table[1] + 7, x1 - 262, table[1] + 33))
-        c.round_rect((x0 + 10, table[1] + 40, x1 - 10, table[1] + 62), 6, "#111D3B")
+        c.well((x0 + 10, table[1] + 44, x1 - 10, table[3] - 10), t.CYAN, 10)
+        c.key((x0 + 14, table[1] + 47, x1 - 14, table[1] + 66), "#1F4E8C", 6, lit=False)
+        c.neon_line([(x0 + 22, table[1] + 67), (x1 - 22, table[1] + 67)], t.CYAN, 1)
         x = x0 + 18
         for name, share in COLUMNS:
-            c.text(x, table[1] + 51, name, 9.5, t.CYAN, True, anchor="w")
+            c.text(x, table[1] + 56.5, name, 9.5, t.CYAN, True, anchor="w")
             x += share * (x1 - x0 - 30)
-        self._place(self.console, x0, y1 - terminal_h, x1 - x0, terminal_h)
+        c.panel((x0, y1 - terminal_h, x1, y1), t.VIOLET, top="#141A38", bottom="#0A0E22")
+        self._place(self.console, x0 + 8, y1 - terminal_h + 8, x1 - x0 - 16, terminal_h - 16)
 
     def _hover_cards(self, event):
         x, y = event.x / self.k, event.y / self.k
@@ -646,16 +644,18 @@ class DashboardApp(ctk.CTk):
                      for text, color in items]
         for text, color in reversed(items):
             width = 30 + len(text) * 6.6
-            x -= width + 8
-            c.round_rect((x, 15, x + width, 43), 14, t.PANEL_BOTTOM, mix(t.BG_2, color, .6), tags=tag)
+            x -= width + 10
+            c.key((x, 15, x + width, 42), color, 13, tags=tag)
             c.dot(x + 14, 29, color, 3, tags=(tag, "pulse") if color == t.GREEN else (tag,))
             c.text(x + 24, 29, text, 10, t.TEXT, True, anchor="w", tags=tag)
         c.badge((self.W - 62, 19, self.W - 10, 39), f"v{__version__}", t.CYAN, 9.5, tags=tag)
-        room = x - 246
-        if room >= 150:
-            self.mode_switch.place(x=int(236 + min(room - 180, 260) if room > 190 else 240), y=15)
-        else:
-            self.mode_switch.place(x=240, y=15)
+        # Centre the mode control in the gap between the brand and the badges; never over the title.
+        left = self._brand_width + 8
+        width = max(140, min(190, x - left - 24))
+        at = left + max(8, min((x - left - width) / 2, 220))
+        c.well((at - 5, 11, at + width + 5, 47), t.VIOLET, 17, tags=tag)
+        self.mode_switch.configure(width=int(width))
+        self.mode_switch.place(x=int(at), y=14)
 
     def _paint_quick(self, tag, values):
         c = self.canvas
@@ -666,7 +666,7 @@ class DashboardApp(ctk.CTk):
             if key == "BASE_LAYER_LOTS":
                 lots = [v.strip() for v in text.strip("[]").split(",")]
                 text = f"{lots[0]} × {len(lots)}" if len(set(lots)) == 1 else " ".join(lots)
-            c.round_rect((20, y, 170, y + step - 4), 6, t.WELL, tags=tag)
+            c.well((20, y, 170, y + step - 4), t.VIOLET, 7, tags=tag)
             c.text(28, y + (step - 4) / 2, name, 10, t.MUTED, anchor="w", tags=tag)
             c.text(162, y + (step - 4) / 2, text[-18:].strip("[]"), 9.5 if len(text) > 8 else 10.5, t.TEXT, True,
                    anchor="e", tags=tag)
@@ -701,18 +701,16 @@ class DashboardApp(ctk.CTk):
         c = self.canvas
         x0, y0, x1, y1 = self._kpi_boxes[index]
         accent = (t.CYAN, value.color if value.color != t.TEXT else t.GREEN, t.VIOLET)[index]
-        room = (x1 - x0 - (110 if index == 2 else 30))
-        size = 30 if len(value.text) * 17 < room else max(17, int(room / max(1, len(value.text)) * 1.8))
-        c.glow_text(x0 + 16, y0 + 28, value.text, size, value.color, accent, tags=tag)
-        c.text(x0 + 16, y1 - 14, sub.text[: int((x1 - x0 - (100 if index == 2 else 24)) / 5.4)], 10, t.MUTED,
+        chart = len(series) > 2 and x1 - x0 > 270
+        room = x1 - x0 - (110 if index == 2 else 140 if chart else 30)
+        size = 33 if len(value.text) * 19 < room else max(17, int(room / max(1, len(value.text)) * 1.75))
+        c.glow_text(x0 + 16, y0 + 27, value.text, size, value.color, accent, tags=tag)
+        c.well((x0 + 10, y1 - 27, x1 - (108 if index == 2 else 10), y1 - 8), accent, 8, tags=tag)
+        c.text(x0 + 17, y1 - 17.5, sub.text[: int((x1 - x0 - (124 if index == 2 else 32)) / 5.3)], 9.5, t.MUTED,
                anchor="w", tags=tag)
-        if len(series) > 2 and x1 - x0 > 270:
-            lo, hi = min(series), max(series)
-            span = (hi - lo) or 1
-            points = [(x1 - 106 + 90 * i / (len(series) - 1), y0 + 68 - 36 * (v - lo) / span)
-                      for i, v in enumerate(series)]
-            c.neon_line(points, accent, 1.5, fill_to=y0 + 74, tags=tag)
-            c.text(x1 - 14, y0 + 12, "recorded by app", 8.5, t.DIM, anchor="ne", tags=tag)
+        if chart:
+            c.chart((x1 - 118, y0 + 30, x1 - 18, y0 + 66), series, accent, f"kpi{index}", tags=tag)
+            c.text(x1 - 14, y0 + 10, "recorded by app", 8.5, t.DIM, anchor="ne", tags=tag)
 
     def _animate_gauge(self, target: float, frames: int):
         if self.current_page != "Dashboard":
@@ -721,18 +719,13 @@ class DashboardApp(ctk.CTk):
         c, k = self.canvas, self.k
         c.delete("gauge")
         x0, y0, x1, y1 = self._kpi_boxes[2]
-        cx, cy, r = x1 - 54, (y0 + y1) / 2, 36
-        box = ((cx - r) * k, (cy - r) * k, (cx + r) * k, (cy + r) * k)
-        c.create_oval(*box, outline="#222D4E", width=8 * k, tags="gauge")
-        if self._gauge > 0.5:
-            extent = -min(359.9, 3.6 * self._gauge)
-            for width, color in ((14, mix(t.PANEL_BOTTOM, t.GREEN, .25)), (8, t.GREEN)):
-                c.create_arc(*box, start=90, extent=extent, style="arc", outline=color, width=width * k,
-                             tags="gauge")
+        cx, cy, r = x1 - 55, (y0 + y1) / 2, 44
         rate = self.snap.success_rate
-        c.text(cx, cy - 4, "—" if rate is None else f"{self._gauge:.0f}%", 16, t.TEXT, True, anchor="center",
+        percent = None if rate is None else int(round(self._gauge))
+        c.picture(cx, cy, ("gauge", percent, k), gauge_image(r, percent, t.GREEN, k), anchor="center", tags="gauge")
+        c.text(cx, cy - 4, "—" if percent is None else f"{percent}%", 14, t.TEXT, True, anchor="center",
                tags="gauge")
-        c.text(cx, cy + 13, "success", 8.5, t.MUTED, anchor="center", tags="gauge")
+        c.text(cx, cy + 11, "success", 8, t.MUTED, anchor="center", tags="gauge")
         if frames > 1:
             self.after(35, self._animate_gauge, target, frames - 1)
 
@@ -743,72 +736,85 @@ class DashboardApp(ctk.CTk):
         unavailable = q.status in (md.UNAVAILABLE, md.OFFLINE)
         live = q.status == md.LIVE_TICK
         change = q.change_pct
-        color = t.DIM if not live else t.GREEN if (change or 0) >= 0 else t.RED
-        c.panel((x0, y0, x1, y1), color, 12, 120 if live else 0, tags=tag)
-        c.text(x0 + 13, y0 + 9, q.key, 14, t.CYAN if not unavailable else t.MUTED, True, tags=tag)
+        color = "#3A4670" if not live else t.GREEN if (change or 0) >= 0 else t.RED
+        c.panel((x0, y0, x1, y1), color, 14, 170 if live else 40, tags=tag)
+        if unavailable:
+            c.text(x0 + 14, y0 + 9, q.key, 15, t.MUTED, True, tags=tag)
+        else:
+            c.glow_text(x0 + 14, y0 + 7, q.key, 15, t.CYAN, t.CYAN, tags=tag)
         name = q.symbol if q.symbol and q.symbol != q.key else q.name
-        c.text(x0 + 13, y0 + 27, name, 9.5, t.MUTED, tags=tag)
+        c.text(x0 + 14, y0 + 28, name, 9.5, t.MUTED, tags=tag)
         if unavailable or q.bid is None:
             text = q.status if q.status != md.LIVE_TICK else md.WAITING
-            c.text((x0 + x1) / 2, (y0 + y1) / 2 + 6, text, 12, _STATUS_TINT.get(text, t.AMBER), True,
-                   anchor="center", tags=tag)
+            c.well((x0 + 10, y0 + 46, x1 - 10, y1 - 10), _STATUS_TINT.get(text, t.AMBER), 10, tags=tag)
+            mid = (y0 + 46 + y1 - 10) / 2
+            c.text((x0 + x1) / 2, mid - 9, text, 12, _STATUS_TINT.get(text, t.AMBER), True, anchor="center",
+                   tags=tag)
             hint = ("Not offered by this broker" if text == md.UNAVAILABLE else
                     "Press CONNECT MT5" if text == md.OFFLINE else "No price received yet")
-            c.text((x0 + x1) / 2, (y0 + y1) / 2 + 28, hint, 9.5, t.MUTED, anchor="center", tags=tag)
+            c.text((x0 + x1) / 2, mid + 12, hint, 9.5, t.MUTED, anchor="center", tags=tag)
             return
         if change is not None:
-            c.badge((x1 - 74, y0 + 9, x1 - 10, y0 + 27), f"{'▲' if change >= 0 else '▼'} {abs(change):.2f}%",
-                    t.GREEN if change >= 0 else t.RED, 9.5, tags=tag)
+            tint = t.GREEN if change >= 0 else t.RED
+            c.key((x1 - 76, y0 + 9, x1 - 11, y0 + 28), tint, 9, lit=live, tags=tag)
+            c.text(x1 - 43.5, y0 + 18.5, f"{'▲' if change >= 0 else '▼'} {abs(change):.2f}%", 9.5, t.TEXT, True,
+                   anchor="center", tags=tag)
+        # Feed indicator beside the symbol.
+        feed = t.AMBER if self.market.simulated or not live else t.GREEN
+        word = "SIM" if self.market.simulated else "LIVE" if live else (
+            "STALE" if q.status == md.STALE else "WAIT" if q.status == md.WAITING else "CLOSED")
+        if x1 - x0 > 180:
+            c.dot(x1 - 49, y0 + 39, feed, 2.6, tags=(tag, "pulse") if live else (tag,))
+            c.text(x1 - 41, y0 + 39, word, 8.5, feed, True, anchor="w", tags=tag)
         flash = t.GREEN if q.direction > 0 else t.RED if q.direction < 0 else t.CYAN
-        c.glow_text(x0 + 13, y0 + 40, price_text(q.bid, q.digits), 23 if x1 - x0 > 185 else 19,
+        c.glow_text(x0 + 14, y0 + 40, price_text(q.bid, q.digits), 26 if x1 - x0 > 195 else 21,
                     t.TEXT if live else t.MUTED, flash if live else t.PANEL, tags=tag)
-        if not live:
-            c.badge((x1 - 112, y0 + 46, x1 - 10, y0 + 64), "STALE" if q.status == md.STALE else
-                    "WAITING" if q.status == md.WAITING else "CLOSED", t.AMBER, 9, tags=tag)
-        top, bottom = y0 + 76, y0 + (112 if tall else 88)
+        top, bottom = y0 + 76, y0 + (111 if tall else 92)
         if len(q.spark) > 1:
-            lo, hi = min(q.spark), max(q.spark)
-            span = (hi - lo) or 1
-            points = [(x0 + 12 + (x1 - x0 - 24) * i / (len(q.spark) - 1), bottom - (bottom - top) * (v - lo) / span)
-                      for i, v in enumerate(q.spark)]
             line = t.DIM if not live else t.GREEN if q.spark[-1] >= q.spark[0] else t.RED
-            c.neon_line(points, line, 1.4, fill_to=bottom + 4, tags=tag)
-            c.dot(*points[-1], line, 2.5, tags=(tag,))
+            c.chart((x0 + 14, top, x1 - 16, bottom), q.spark, line, f"card{index}", tags=tag)
+        previous = self._flash.get(q.key)
+        self._flash[q.key] = q.bid
+        if live and previous is not None and previous != q.bid:
+            glow = f"flash{index}"
+            c.round_rect((x0 + 2, y0 + 2, x1 - 2, y1 - 2), 13, outline=flash, width=1.6, tags=(tag, glow))
+            self.after(260, c.delete, glow)
         stamp = time.strftime("%H:%M:%S", time.localtime(q.updated)) if q.updated else "no update yet"
         spread = price_text(q.spread, q.digits)
-        day = (f"H {price_text(q.high, q.digits)}  L {price_text(q.low, q.digits)}")
+        day = f"H {price_text(q.high, q.digits)}  L {price_text(q.low, q.digits)}"
         if tall:
-            cell = (x1 - x0 - 18) / 3
+            cell = (x1 - x0 - 16) / 3
             for i, (label, text) in enumerate((("BID", f"{q.bid:.{q.digits}f}"), ("ASK", f"{q.ask:.{q.digits}f}"),
                                                ("SPREAD", spread))):
-                x = x0 + 9 + i * cell
-                c.round_rect((x, y0 + 118, x + cell - 4, y0 + 146), 6, t.WELL, tags=tag)
-                c.text(x + cell / 2 - 2, y0 + 126, label, 8, t.MUTED, True, anchor="center", tags=tag)
-                c.text(x + cell / 2 - 2, y0 + 138, text, 9.5, t.TEXT, True, True, anchor="center", tags=tag)
-            c.text(x0 + 11, y1 - 9, day, 8.5, t.MUTED, anchor="w", tags=tag)
+                x = x0 + 8 + i * cell
+                c.well((x + 1, y0 + 118, x + cell - 2, y0 + 151), color, 7, tags=tag)
+                c.text(x + cell / 2, y0 + 127, label, 8, t.MUTED, True, anchor="center", tags=tag)
+                c.text(x + cell / 2, y0 + 141, text, 9.5, t.TEXT, True, True, anchor="center", tags=tag)
+            c.text(x0 + 12, y1 - 10, day, 8.5, t.MUTED, anchor="w", tags=tag)
             if x1 - x0 > 205:
-                c.text(x1 - 10, y1 - 9, stamp, 8.5, _STATUS_TINT.get(q.status, t.MUTED), anchor="e", tags=tag)
+                c.text(x1 - 12, y1 - 10, stamp, 8.5, _STATUS_TINT.get(q.status, t.MUTED), anchor="e", tags=tag)
         else:
-            c.text(x0 + 11, y0 + 101, f"Ask {price_text(q.ask, q.digits)}  ·  Spr {spread}", 9, t.TEXT,
+            c.well((x0 + 9, y0 + 97, x1 - 9, y1 - 7), color, 6, tags=tag)
+            c.text(x0 + 15, y0 + 105, f"Ask {price_text(q.ask, q.digits)}  ·  Spr {spread}", 9, t.TEXT,
                    anchor="w", tags=tag)
-            c.text(x0 + 11, y0 + 115, day if x1 - x0 < 215 else f"{day}   {stamp}", 8.5, t.MUTED, anchor="w",
+            c.text(x0 + 15, y0 + 117, day if x1 - x0 < 215 else f"{day}   {stamp}", 8.5, t.MUTED, anchor="w",
                    tags=tag)
 
     def _paint_rows(self, tag):
         c = self.canvas
         x0, y0, x1, y1 = self._table_box
         rows = self.snap.signals
-        visible = max(1, int((y1 - y0 - 70) / 30))
+        visible = max(1, int((y1 - y0 - 84) / 30))
         start = self._scroll["signals"] = min(self._scroll["signals"], max(0, len(rows) - visible))
         if not rows:
-            c.text((x0 + x1) / 2, (y0 + y1) / 2 + 20, "No signals to show yet.", 12, t.MUTED, anchor="center",
-                   tags=tag)
+            self._paint_empty(tag, (x0 + 10, y0 + 70, x1 - 10, y1 - 10))
         number = lambda v: "—" if v is None else f"{v:g}"
         for n, row in enumerate(rows[start:start + visible]):
-            y = y0 + 66 + n * 30
-            item = c.round_rect((x0 + 10, y, x1 - 10, y + 28), 6, t.PANEL_BOTTOM, tags=(tag, f"row{n}"))
-            c.tag_bind(f"row{n}", "<Enter>", lambda _e, i=item: c.itemconfigure(i, fill=mix(t.PANEL, t.VIOLET, .3)))
-            c.tag_bind(f"row{n}", "<Leave>", lambda _e, i=item: c.itemconfigure(i, fill=t.PANEL_BOTTOM))
+            y = y0 + 72 + n * 30
+            base = "#101A36" if n % 2 == 0 else "#0A1126"
+            item = c.round_rect((x0 + 14, y, x1 - 14, y + 27), 6, base, tags=(tag, f"row{n}"))
+            c.tag_bind(f"row{n}", "<Enter>", lambda _e, i=item: c.itemconfigure(i, fill=mix(t.PANEL, t.VIOLET, .35)))
+            c.tag_bind(f"row{n}", "<Leave>", lambda _e, i=item, f=base: c.itemconfigure(i, fill=f))
             x = x0 + 18
             cells = (time.strftime("%H:%M:%S", time.localtime(row.time)), row.channel, row.symbol, row.side,
                      number(row.lot), f"{number(row.sl)} / {number(row.tp)}", row.status)
@@ -816,16 +822,38 @@ class DashboardApp(ctk.CTk):
                 width = share * (x1 - x0 - 30)
                 tags = (tag, f"row{n}")
                 if index == 3:
-                    c.badge((x - 2, y + 5, x + 46, y + 23), text, t.GREEN if text == "BUY" else t.MAGENTA, 9.5,
-                            tags=tags)
+                    tint = t.GREEN if text == "BUY" else t.MAGENTA
+                    c.key((x - 2, y + 4, x + 48, y + 22), tint, 7, lit=True, tags=tags)
+                    c.text(x + 23, y + 13, text, 9.5, t.TEXT, True, anchor="center", tags=tags)
                 elif index == 6:
                     color = t.STATUS_COLORS.get(text, t.TEXT)
-                    c.dot(x + 4, y + 14, color, 3, tags=tags)
-                    c.text(x + 14, y + 14, text, 10.5, color, True, anchor="w", tags=tags)
+                    c.key((x - 4, y + 4, x + min(width - 8, 94), y + 22), color, 9, lit=True, tags=tags)
+                    c.dot(x + 6, y + 13, color, 2.8, tags=tags)
+                    c.text(x + 16, y + 13, text, 10, t.TEXT, True, anchor="w", tags=tags)
                 else:
-                    c.text(x, y + 14, text[: int(width / 7)], 11, t.TEXT if index in (1, 2) else t.MUTED,
+                    c.text(x, y + 13.5, text[: int(width / 7)], 11, t.TEXT if index in (1, 2) else t.MUTED,
                            index == 2, index in (0, 4, 5), anchor="w", tags=tags)
                 x += width
+
+    def _paint_empty(self, tag, box):
+        """Radar-style placeholder. It shows no sample trades."""
+        c, k = self.canvas, self.k
+        x0, y0, x1, y1 = box
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        if y1 - y0 < 124:  # short windows: words only
+            c.text(cx, cy - 9, "AWAITING SIGNALS", 12, t.TEXT, True, anchor="center", tags=tag)
+            c.text(cx, cy + 11, "Trades appear here when a signal is received.", 10, t.MUTED, anchor="center",
+                   tags=tag)
+            return
+        r = max(16, min(44, (y1 - y0) / 2 - 30))
+        for n, share in enumerate((1.0, .68, .36)):
+            c.create_oval((cx - r * share) * k, (cy - 18 - r * share) * k, (cx + r * share) * k,
+                          (cy - 18 + r * share) * k, outline=mix(t.WELL, t.CYAN, .25 + n * .18), width=k, tags=tag)
+        c.neon_line([(cx, cy - 18), (cx + r * .7, cy - 18 - r * .7)], t.CYAN, 1.6, tags=tag)
+        c.dot(cx - r * .35, cy - 18 + r * .25, t.GREEN, 2.5, tags=(tag, "pulse"))
+        c.text(cx, cy - 18 + r + 18, "AWAITING SIGNALS", 12, t.TEXT, True, anchor="center", tags=tag)
+        c.text(cx, cy - 18 + r + 36, "Trades appear here when a signal is received.", 10, t.MUTED, anchor="center",
+               tags=tag)
 
     def _paint_market(self):
         c, market = self.canvas, self.market
@@ -889,7 +917,7 @@ class DashboardApp(ctk.CTk):
         step = min(29, (y1 - y0 - 96) / len(rows))
         for i, (label, text, color) in enumerate(rows):
             y = y0 + 88 + i * step
-            c.round_rect((x0 + 10, y, x1 - 10, y + step - 4), 6, t.WELL, tags=tag)
+            c.well((x0 + 10, y, x1 - 10, y + step - 4), t.VIOLET, 7, tags=tag)
             c.text(x0 + 20, y + (step - 4) / 2, label, 10, t.MUTED, anchor="w", tags=tag)
             c.text(x1 - 20, y + (step - 4) / 2, text, 10.5, color, True, anchor="e", tags=tag)
         y = y0 + 100 + len(rows) * step
@@ -911,7 +939,7 @@ class DashboardApp(ctk.CTk):
                11, t.TEXT, True, tags=tag)
         headers = ("SIDE", "LOTS", "ENTRY", "STOP", "TARGET", "BREAKEVEN", "FLOATING P/L", "LAYER")
         width = (x1 - x0 - 36) / len(headers)
-        c.round_rect((x0 + 10, y0 + 30, x1 - 10, y0 + 50), 6, "#111D3B", tags=tag)
+        c.well((x0 + 10, y0 + 30, x1 - 10, y0 + 50), t.CYAN, 7, tags=tag)
         for i, name in enumerate(headers):
             c.text(x0 + 20 + i * width, y0 + 40, name, 9.5, t.CYAN, True, anchor="w", tags=tag)
         if not positions:
