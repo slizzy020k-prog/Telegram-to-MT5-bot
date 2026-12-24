@@ -1,0 +1,1 @@
+- [Test environment](test-environment.md) — fake MT5 must be in site-packages; five known pre-existing failures
