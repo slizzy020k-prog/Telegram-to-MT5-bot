@@ -12,6 +12,7 @@ from typing import Any, Deque, Dict, List, Optional, Sequence, Set, Tuple
 
 import MetaTrader5 as mt5
 
+import audit
 import entry_gate
 
 import config as _config
@@ -265,6 +266,7 @@ _CFG_IMPORT_SNAPSHOT: Dict[str, Any] = {
         "DYNAMIC_ATR_TP_LIFT_ATR_MULT",
         "DYNAMIC_ATR_TP_LIFT_PROGRESS_PCT",
         "DYNAMIC_ATR_TP1_LIFT_MIN_PROGRESS_PCT",
+        "DYNAMIC_ATR_TP_LIFT_ALL_LAYERS",
         "MT5_LOGIN",
         "MT5_PASSWORD",
         "MT5_SERVER",
@@ -700,7 +702,10 @@ class MT5Executor:
             logger.error(self.last_error)
             return None
         with self._mt5_lock:
-            return mt5.order_send(request)
+            audit.order_request(request)
+            result = mt5.order_send(request)
+            audit.broker_response(request, result)
+            return result
 
     def connect(self) -> bool:
         """Initialize connection to MetaTrader 5 terminal."""

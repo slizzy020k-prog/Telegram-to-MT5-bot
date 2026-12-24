@@ -6,7 +6,9 @@ Widgets are created once and placed by each layout pass.
 
 from __future__ import annotations
 
+import csv
 import io
+import json
 import os
 import subprocess
 import sys
@@ -16,7 +18,8 @@ from tkinter import filedialog
 import customtkinter as ctk
 from PIL import Image, ImageDraw
 
-from dashboard import diagnostics as diag, market as md, models as m, theme as t
+import audit
+from dashboard import diagnostics as diag, health, market as md, models as m, theme as t
 from dashboard.chart import price_text
 from dashboard.neon import NeonButton, mix
 from dashboard.settings_store import FIELDS, RISK_FIELDS, SYMBOL_FIELDS
@@ -115,6 +118,7 @@ class PagesMixin:
         self.hint = HINTS["lots"]
         self.save_button = self._page_button("Save changes", self._save_current, t.GREEN, 12)
         self.reload_button = self._page_button("Reload saved values", self._reload_current, t.CYAN, 11)
+        self.audit_button = self._page_button("Export audit trail", self.export_audit, t.VIOLET)
 
         self.symbol_entries = {k: self._entry(self.symbol_vars[s]) for k, s in SYMBOL_KEYS.items()}
         self.validate_buttons = {k: self._page_button("Validate Mapping", lambda k=k: self.validate_mapping(k))
@@ -573,6 +577,7 @@ class PagesMixin:
         self._place(self.log_view, x0 + 8, y0 + 72, x1 - side - 26 - x0, y1 - y0 - 80)
         self._diag_box = (x1 - side, y0 + 64, x1, y1)
         self._box(self._diag_box, "DIAGNOSTICS", t.CYAN)
+        self.audit_button.draw((x1 - side + 10, y1 - 32, x1 - 10, y1 - 8))
 
     def _paint_logs(self):
         entries = self.log_view.entries
@@ -595,19 +600,22 @@ class PagesMixin:
                  f"{sum(q.status == md.LIVE_TICK for q in market.quotes)} of {len(market.quotes)} live"),
                 ("Last update", time.strftime("%H:%M:%S", time.localtime(max(updated))) if updated else "—"),
                 ("Uptime", diag.uptime(self.started)),
+                ("Heartbeat", time.strftime("%H:%M:%S", time.localtime(max(self.controller.monitor.last_ok.values())))
+                 if self.controller.monitor.last_ok else "—"),
+                ("Link failures", str(len(self.controller.monitor.failures))),
                 ("Configuration", "Valid" if not problems else f"{len(problems)} issue(s)"))
 
         def draw(tag):
             x0, y0, x1, y1 = self._diag_box
             for i, (label, value) in enumerate(rows):
-                self._field(x0 + 10, y0 + 30 + i * 27, x1 - x0 - 20, label, value, tag=tag)
-            y = y0 + 34 + len(rows) * 27
+                self._field(x0 + 10, y0 + 30 + i * 24, x1 - x0 - 20, label, value, tag=tag, h=21)
+            y = y0 + 34 + len(rows) * 24
             self.canvas.text(x0 + 14, y, "RECENT ERRORS", 9.5, t.RED, True, tags=tag)
             y += 18
             for entry in errors or [(0, 0, "", "None recorded.")]:
-                if y > y1 - 30:
+                if y > y1 - 66:
                     break
-                y += self._wrap(x0 + 14, y, x1 - x0 - 28, entry[3][:110], 9, t.MUTED, tags=tag) + 6
+                y += self._wrap(x0 + 14, y, x1 - x0 - 28, entry[3][:80], 9, t.MUTED, tags=tag) + 6
 
         self._region("diagnostics", (rows, tuple(errors)), draw)
 
@@ -620,6 +628,21 @@ class PagesMixin:
             try:
                 with open(path, "w", encoding="utf-8") as handle:
                     handle.write("\n".join(lines) + "\n")
+            except OSError as exc:
+                self.controller.events.put(("error", f"Could not export: {exc}"))
+
+    def export_audit(self):
+        folder = self.controller.store.data_dir
+        events = audit.query(folder / "audit.db", limit=20000)
+        if not events:
+            self.controller.events.put(("info", "No audit events yet. They are recorded when the engine runs."))
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self, initialdir=str(folder), defaultextension=".csv",
+            initialfile=f"copier-audit-{time.strftime('%Y%m%d-%H%M%S')}.csv", filetypes=[("CSV", "*.csv")])
+        if path:
+            try:
+                write_csv(path, events)
             except OSError as exc:
                 self.controller.events.put(("error", f"Could not export: {exc}"))
 
@@ -640,6 +663,8 @@ class PagesMixin:
             self._issues_at = time.monotonic()
             self._issues = diag.config_issues(self.controller.store, self.controller.telegram.session_exists(),
                                               self.market)
+            if not self.controller.simulation:
+                self._issues = health.state_issues(self.controller.store, self.market) + self._issues
         return self._issues
 
     def _layout_setup(self, x0, y0, x1, y1):
@@ -790,6 +815,24 @@ class PagesMixin:
         if self.confirm("Save connection settings", "Save these settings to .env? A backup is made first."):
             self.controller.save_setup(values)
             self.setup_vars["TELEGRAM_API_HASH"].set("")
+
+
+def write_csv(path, events) -> None:
+    names = ("time", "mode", "kind", "signal", "chat", "ticket", "symbol", "reason", "data")
+    with open(path, "w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(names)
+        for e in events:
+            row = [time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e["at"])),
+                   *[e[n] for n in names[1:-1]], json.dumps(e["data"]) if e["data"] else ""]
+            writer.writerow(csv_safe(v) for v in row)
+
+
+def csv_safe(value):
+    """Spreadsheets run cells that start with a formula character; Telegram text must not."""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
 
 
 def _active(value: str) -> bool:

@@ -253,7 +253,10 @@ class StateManager:
                     content = f.read().strip()
                     if content:
                         loaded = json.loads(content)
-                        self._state = loaded if isinstance(loaded, dict) else {}
+                        if not isinstance(loaded, dict):
+                            # Treated as corrupt, so the file is kept as a backup instead of being overwritten.
+                            raise ValueError("state file does not contain an object")
+                        self._state = loaded
                     else:
                         self._state = {}
                 self._last_saved_payload = self._serialize_state_locked()

@@ -68,6 +68,9 @@ _SHIPPED_POLICY_DEFAULTS = {
     "trail_activation_ceiling_dollars": 0.0,
     "be_activation_ceiling_dollars": 0.0,
     "trail_distance_tiers": "",
+    "be_lock_enabled": True,
+    "trail_min_activation_dollars": 0.0,
+    "auto_be_offset_pips": 0.0,
     "mfe_lock_enabled": False,
     "mfe_lock_tiers": "0.30:0.60,0.50:0.70,0.75:0.78,1.00:0.84,1.40:0.88,1.80:0.91,2.50:0.93",
     "mfe_lock_cost_floor_dollars": 1.00,
@@ -162,6 +165,10 @@ _SHIPPED_CONFIG_LITERALS = {
     "DYNAMIC_ATR_TRAIL_ACTIVATION_CEILING_DOLLARS": 0.0,
     "DYNAMIC_ATR_BE_ACTIVATION_CEILING_DOLLARS": 0.0,
     "DYNAMIC_ATR_TRAIL_DISTANCE_TIERS": "",
+    "DYNAMIC_ATR_BE_LOCK_ENABLED": True,
+    "DYNAMIC_ATR_TRAIL_MIN_ACTIVATION_DOLLARS": 0.0,
+    "DYNAMIC_ATR_AUTO_BE_OFFSET_PIPS": 0.0,
+    "DYNAMIC_ATR_TP_LIFT_ALL_LAYERS": False,
     "DYNAMIC_ATR_MFE_LOCK_ENABLED": False,
     "DYNAMIC_ATR_MFE_LOCK_TIERS": "0.30:0.60,0.50:0.70,0.75:0.78,1.00:0.84,1.40:0.88,1.80:0.91,2.50:0.93",
     "DYNAMIC_ATR_MFE_LOCK_COST_FLOOR_DOLLARS": 1.00,
@@ -204,7 +211,7 @@ def test_shipped_config_dynamic_knob_set_is_complete(shipped_config):
     dynamic_knobs = {k for k in vars(shipped_config) if k.startswith("DYNAMIC_")}
     pinned = {k for k in _SHIPPED_CONFIG_LITERALS if k.startswith("DYNAMIC_")}
     assert dynamic_knobs == pinned
-    assert len(dynamic_knobs) == 53
+    assert len(dynamic_knobs) == 57
 
 
 def test_shipped_r_lock_via_reader_fallback(shipped_config):

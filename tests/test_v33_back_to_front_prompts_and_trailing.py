@@ -198,8 +198,10 @@ async def test_1_end_to_end_trade_reading_execution_and_exact_broker_sl_tp_place
         await main.handle_new_message(FakeEvent(108, "Sell XAUUSD now"))
         assert len(sent_requests) == 1
         assert all(r["type"] == ex_mod.mt5.ORDER_TYPE_SELL for r in sent_requests)
-        # Fallback SL for SELL @ bid=3895.00 with FALLBACK_SL_PIPS=150 -> 3910.0
-        assert all(r["sl"] == pytest.approx(3910.0) for r in sent_requests)
+        # An unpriced "Sell now" gets the market-stub stop: entry + 10.00, i.e. 3905.0 from bid 3895.00
+        # (test_v348 ..._stub_defaults_sl_minus10_tp_plus5). This runs before FALLBACK_SL_PIPS=150
+        # (15.00, 3910.0) could apply, which this assertion expected before the stub was introduced.
+        assert all(r["sl"] == pytest.approx(3905.0) for r in sent_requests)
 
         sig_108 = main.state_mgr.get_signal(108, chat_id=-1001234567890)
         assert sig_108 is not None

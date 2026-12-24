@@ -136,6 +136,7 @@ from parser import (
     gate_3_classify_trade_management,
     derive_tp_levels,
 )
+import audit
 import entry_gate
 from mt5_executor import MT5Executor
 from state_manager import StateManager, _chat_ids_match
@@ -9882,6 +9883,9 @@ async def main(interactive_login: bool = True) -> None:
     proximity_task: Optional[asyncio.Task] = None
 
     try:
+        audit.configure(os.getenv("AUDIT_DB_PATH") or BASE_DIR / "audit.db", "dry_run" if DRY_RUN else "live")
+        audit.attach(logger)
+        audit.record("engine", reason="Copier engine starting")
         entry_gate.use_skip_file(BASE_DIR / "skipped_signals.json")
         entry_gate.load_disabled_file(BASE_DIR / "dashboard_config.json")
         cleaned = state_mgr.cleanup_old_signals(days=7)
@@ -10076,6 +10080,7 @@ async def main(interactive_login: bool = True) -> None:
         release_single_instance_lock(_instance_lock)
         _instance_lock = None
         logger.info("Copier terminated.")
+        audit.record("engine", reason="Copier engine stopped")
         if _daily_win_terminate_requested:
             sys.exit(DAILY_WIN_EXIT_CODE)
         if TRADING_HALTED or _daily_loss_terminate_requested:

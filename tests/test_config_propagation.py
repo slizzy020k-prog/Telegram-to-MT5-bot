@@ -220,9 +220,12 @@ def test_dynamic_knob_whitelist_drift_guard(monkeypatch):
     ex = mt5_executor.MT5Executor(dry_run=True)
     ex._get_dynamic_risk_policy()
 
-    config_set = {k for k in vars(config) if k.startswith("DYNAMIC_")}
+    # Read straight by the executor rather than through DynamicRiskPolicy; covered by the test below.
+    direct = {"DYNAMIC_ATR_TP_LIFT_ALL_LAYERS"}
+    assert direct <= set(mt5_executor._CFG_IMPORT_SNAPSHOT)
+    config_set = {k for k in vars(config) if k.startswith("DYNAMIC_")} - direct
     proxy_set = {k for k in captured["keys"] if k.startswith("DYNAMIC_")}
-    snapshot_set = {k for k in mt5_executor._CFG_IMPORT_SNAPSHOT if k.startswith("DYNAMIC_")}
+    snapshot_set = {k for k in mt5_executor._CFG_IMPORT_SNAPSHOT if k.startswith("DYNAMIC_")} - direct
     reader_set = {n for n in _reader_getattr_names(dynamic_risk.read_dynamic_risk_policy) if n.startswith("DYNAMIC_")}
 
     assert config_set == proxy_set, (
@@ -237,7 +240,13 @@ def test_dynamic_knob_whitelist_drift_guard(monkeypatch):
         "config vs reader drift: only-config=" + str(sorted(config_set - reader_set))
         + " only-reader=" + str(sorted(reader_set - config_set))
     )
-    assert len(config_set) == 53, "expected 53 DYNAMIC_* knobs, got " + str(len(config_set))
+    assert len(config_set) == 56, "expected 56 DYNAMIC_* knobs, got " + str(len(config_set))
+
+
+@pytest.mark.parametrize("target", ["config", "mt5_executor"])
+def test_directly_read_knob_takes_effect_from_either_module(monkeypatch, target):
+    monkeypatch.setattr(config if target == "config" else mt5_executor, "DYNAMIC_ATR_TP_LIFT_ALL_LAYERS", True)
+    assert mt5_executor._cfg("DYNAMIC_ATR_TP_LIFT_ALL_LAYERS", False) is True
 
 
 def test_r_lock_knob_whitelist_drift_guard(monkeypatch):

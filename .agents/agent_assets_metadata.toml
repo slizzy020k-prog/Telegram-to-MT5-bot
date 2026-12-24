@@ -70,3 +70,17 @@ mtime_ms = 1798081779329
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/0aca59b4-5bd9-4ccc-a401-158249e0567f/ac648590-05db-492a-a3a4-288f5a86db85"
 storage_version_token = "1798081781617393"
 content_type = "image/png"
+
+[[outputs]]
+id = "AW7FdMlJIRgbZYjwmPv54"
+uri = "file://docs/development/screens/all-screens.png"
+type = "image"
+title = "All seven screens"
+description = "Screenshots of the working app in Simulation"
+logical_id = "45b4293a-8d5d-47a1-adc9-8f26298bb759"
+content_hash = "sha256:2c604a26d47b1c296a697009c9b2794c0c8739e16b5a6f5b06faf9aac5e979e7"
+size = 2030471
+mtime_ms = 1798084164188
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/45b4293a-8d5d-47a1-adc9-8f26298bb759/10a8a998-dbc3-4655-93d6-f109b7b77901"
+storage_version_token = "1798084448646630"
+content_type = "image/png"
