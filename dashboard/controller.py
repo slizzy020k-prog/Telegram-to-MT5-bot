@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, Optional
 
 import audit
 import entry_gate
-from dashboard import market as md, models as m
+from dashboard import analytics, market as md, models as m
 from dashboard.health import ConnectionMonitor
 from dashboard.live_backend import LiveBackend
 from dashboard.channels import ChannelStats, channel_stats
@@ -35,6 +35,8 @@ class CopierController:
         self.restart_required = False
         self.results: Dict[str, Any] = {}  # answers to read-only questions, for the screens
         self._stats: tuple = (0.0, {})
+        self._trades: tuple = (None, None)  # (file stamp, trades)
+        self.trades_version = 0
         self.monitor = ConnectionMonitor(self._link_event)
         self.logs = LogBridge()
         self.events: "queue.Queue[tuple]" = queue.Queue()
@@ -54,6 +56,47 @@ class CopierController:
         self.market = md.MarketWorker(
             self._market_sim if simulation else self._market_live, self.store.refresh_ms(),
             engine_alive=lambda: self._live.alive, on_error=lambda text: self.events.put(("error", text)))
+
+    # -- history (read-only) ----------------------------------------------------
+    def data_file(self, setting: str, name: str):
+        from pathlib import Path
+
+        return Path(self.store.get(setting) or self.store.data_dir / name)
+
+    def trades(self):
+        """Closed trades from the ledger, re-read only when it changes. None when there is no ledger."""
+        if self.simulation:
+            stamp = "simulated"
+        else:
+            try:
+                info = self.data_file("TRADES_LEDGER_PATH", "trades_ledger.jsonl").stat()
+                stamp = (info.st_mtime_ns, info.st_size)
+            except OSError:
+                stamp = "missing"
+        if stamp != self._trades[0]:
+            found = (analytics.sample_trades() if stamp == "simulated" else
+                     analytics.load_trades(self.data_file("TRADES_LEDGER_PATH", "trades_ledger.jsonl")))
+            self._trades = (stamp, found)
+            self.trades_version += 1
+        return self._trades[1]
+
+    def equity_samples(self, account, span):
+        if self.simulation:
+            total, rows = 1000.0, []
+            for trade in self.trades():
+                total += trade.pnl
+                if (span[0] is None or analytics.local_day(trade.closed) >= span[0]) and (
+                        span[1] is None or analytics.local_day(trade.closed) <= span[1]):
+                    rows.append((trade.closed, round(total, 2), round(total + (trade.pnl % 3) - 1.5, 2)))
+            return rows
+        return analytics.equity_observations(self.store.data_dir / "equity_history.jsonl", account, span)
+
+    def trade_costs(self, key: str, tickets) -> None:
+        """Commission and swap from the broker's deals, when MT5 is connected."""
+        def done(result, error) -> None:
+            self.results[f"costs:{key}"] = (time.time(), None if error else result)
+
+        self.market.ask(lambda source: source.deal_costs(tickets), done)
 
     # -- connection health (reports only) -------------------------------------
     def check_links(self, snap: m.Snapshot, market: md.MarketSnapshot) -> None:

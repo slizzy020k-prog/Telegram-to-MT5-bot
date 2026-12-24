@@ -510,11 +510,30 @@ class Surface(tk.Canvas):
             box(0, 1, 16, 15)
             line((3, 5), (6, 8), (3, 11))
             line((8, 11), (13, 11))
-        else:  # plug
+        elif kind == 6:  # plug
             line((5, 0), (5, 5))
             line((11, 0), (11, 5))
             line((2, 5), (14, 5), (14, 9), (11, 12), (5, 12), (2, 9), (2, 5))
             line((8, 12), (8, 16))
+        elif kind == 7:  # bars
+            line((0, 0), (0, 16), (16, 16))
+            for a, top in ((4, 10), (8, 5), (12, 8)):
+                line((a, 16), (a, top))
+        elif kind == 8:  # target
+            circle(8, 8, 7)
+            circle(8, 8, 2)
+            line((8, 0), (8, 4))
+            line((8, 12), (8, 16))
+        elif kind == 9:  # flask
+            line((5, 0), (11, 0))
+            line((6, 0), (6, 6), (1, 15), (15, 15), (10, 6), (10, 0))
+        elif kind == 10:  # globe
+            circle(8, 8, 8)
+            line((0, 8), (16, 8))
+            line((8, 0), (4, 8), (8, 16), (12, 8), (8, 0))
+        else:  # profile
+            circle(8, 5, 4)
+            line((1, 16), (3, 11), (13, 11), (15, 16))
 
     def dot(self, x, y, color, r=3.5, tags=()):
         k = self.k

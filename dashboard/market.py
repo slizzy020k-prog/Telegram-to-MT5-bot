@@ -324,6 +324,18 @@ class Mt5Source:
         ok, problems = validate_mt5_session(self._gateway.executor, self._gateway.config)
         return "Passed: the engine's account preflight succeeded." if ok else "Failed: " + " ".join(problems)
 
+    def deal_costs(self, tickets) -> Optional[Tuple[float, float]]:
+        """(commission including fees, swap) of these positions' deals, or None if unknown."""
+        if not self.connected or not tickets:
+            return None
+        deals = []
+        for ticket in tickets:
+            deals += list(self._call_waiting("history_deals_get", position=int(ticket)) or ())
+        if not deals:
+            return None
+        return (round(sum(getattr(d, "commission", 0.0) + getattr(d, "fee", 0.0) for d in deals), 2),
+                round(sum(getattr(d, "swap", 0.0) for d in deals), 2))
+
     def discover(self, key: str) -> List[str]:
         """Broker symbol names that look like this instrument."""
         if not self.connected:
@@ -341,10 +353,10 @@ class Mt5Source:
         mode = _specs(info)[4]
         return None if mode in (None, "Full trading") else f"{name} exists, but trading is: {mode}."
 
-    def _call_waiting(self, name: str, *args: Any) -> Any:
+    def _call_waiting(self, name: str, *args: Any, **kwargs: Any) -> Any:
         for _ in range(20):
             try:
-                return self._call(name, *args)
+                return self._call(name, *args, **kwargs)
             except _Busy:
                 time.sleep(0.05)
         raise RuntimeError("MT5 is busy with trading; try again.")
@@ -610,6 +622,9 @@ class SimSource:
 
     def check_symbol(self, name: str) -> Optional[str]:
         return None
+
+    def deal_costs(self, tickets) -> Optional[Tuple[float, float]]:
+        return (0.0, 0.0)
 
     def _walk(self, end: float, step: float, count: int) -> List[float]:
         values = [end]

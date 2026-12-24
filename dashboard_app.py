@@ -16,7 +16,7 @@ def selftest() -> int:
     from dashboard.settings_store import resolve_data_dir
 
     lines, ok = [], True
-    for name in ("customtkinter", "PIL.ImageTk", "PIL._tkinter_finder", "dotenv", "telethon", "MetaTrader5", "startup_checks", "sqlite3", "audit", "main", "dashboard.app"):
+    for name in ("customtkinter", "PIL.ImageTk", "PIL._tkinter_finder", "dotenv", "telethon", "MetaTrader5", "startup_checks", "sqlite3", "tzdata", "audit", "main", "dashboard.app"):
         try:
             importlib.import_module(name)
             lines.append(f"OK    {name}")

@@ -482,6 +482,7 @@ def build_trade_record(
                 "ratchet_tier": lv.get("ratchet_tier"),
                 "exit_price": round(float(lv["exit_price"]), 4) if _is_num(lv.get("exit_price")) else None,
                 "exit_reason_code": lv.get("exit_reason_code"),
+                **{k: round(float(lv[k]), 4) for k in ("initial_sl", "sl", "tp") if _is_num(lv.get(k))},
                 "realized_pnl": round(float(lv["realized_pnl"]), 2) if _is_num(lv.get("realized_pnl")) else None,
                 "exit_deal_tickets": list(lv.get("exit_deal_tickets") or []),
             })

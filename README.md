@@ -342,6 +342,13 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 * **Channels:** one channel must remain, and a channel with open trades or pending orders cannot be removed (disable it instead). Figures come from `signals_state.json` (kept 7 days) and the trade ledger.
 * **Signals today** counts entries seen since the app opened; the separate US30 channel is not included in that count. Account figures need MT5 to be connected.
 
+### Performance Analytics
+* Figures come from `trades_ledger.jsonl`: one trade per closed signal, however many layers it had. Deposits, withdrawals and credit are not trades and are never counted as profit. Live and dry-run results, and different currencies, are never added together.
+* Balance and equity lines are what the app sampled while it was open; they are not broker history.
+* Commission and swap are read from MT5 deals when you open a trade in the journal. MAE is not recorded by the engine.
+* Trades closed before this version have no account number or stop levels saved.
+* Simulation mode shows made-up history, labelled as such.
+
 ### Reliability
 * **Audit trail:** while the engine runs (dashboard or `python main.py`), signals, broker requests and answers, closed trades and the engine's own decision messages are saved in `audit.db` in the data folder. Export it from System Logs. It never delays or stops trading; if it cannot be written, trading continues.
 * **Connection watch:** losses and recoveries of Telegram and MT5 are logged and shown in a banner. Nothing is restarted or unpaused for you. MT5 market data retries after 5 s, doubling to 60 s.

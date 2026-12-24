@@ -18,10 +18,18 @@ from dashboard.controller import CopierController
 from dashboard.diagnostics import classify
 from dashboard.neon import (NeonButton, Surface, TextHandle, backdrop, bar_image, brand_image, gauge_image,
                             mix)
+from dashboard.analytics_page import AnalyticsPage
 from dashboard.pages import PagesMixin
 
-PAGES = ("Dashboard", "Market Watch", "Channels & Groups", "Symbol Mapping", "Risk Settings", "System Logs",
-         "Connection & Setup")
+NAV = (("TRADING", ("Dashboard", "Market Watch")),
+       ("ANALYTICS", ("Performance Analytics",)),
+       ("INTELLIGENCE", ("Channels & Groups",)),
+       ("CONFIGURATION", ("Symbol Mapping", "Risk Settings", "Connection & Setup")),
+       ("SYSTEM", ("System Logs",)))
+PAGES = tuple(name for _, names in NAV for name in names)
+ICONS = {"Dashboard": 0, "Market Watch": 1, "Channels & Groups": 2, "Symbol Mapping": 3, "Risk Settings": 4,
+         "System Logs": 5, "Connection & Setup": 6, "Performance Analytics": 7, "Trade Intelligence": 8,
+         "Strategy Lab": 9, "Market Intelligence": 10, "Profiles & Preferences": 11}
 COLUMNS = (("TIME", .10), ("CHANNEL", .24), ("SYMBOL", .13), ("TYPE", .09), ("LOT", .08), ("SL / TP", .23),
            ("STATUS", .13))
 QUICK = (("BASE_LAYER_LOTS", "Lot size"), ("ENFORCE_HIGH_RISK_LOT_CAP", "Lot cap"),
@@ -136,7 +144,7 @@ class LogConsole(ctk.CTkFrame):
         self.redraw()
 
 
-class DashboardApp(PagesMixin, ctk.CTk):
+class DashboardApp(AnalyticsPage, PagesMixin, ctk.CTk):
     def __init__(self, controller: CopierController, confirm: Optional[Callable[[str, str], bool]] = None,
                  poll_ms: int = 250):
         ctk.set_appearance_mode("dark")
@@ -185,8 +193,9 @@ class DashboardApp(PagesMixin, ctk.CTk):
         c = self.canvas
         self.kpi = {key: (TextHandle("—"), TextHandle()) for key in ("balance", "pl", "signals")}
         self.detail = TextHandle(color=t.AMBER)
-        self.nav = {name: NeonButton(c, name, lambda n=name: self.show_page(n), size=12, icon=i)
-                    for i, name in enumerate(PAGES)}
+        self.nav = {name: NeonButton(c, name, lambda n=name: self.show_page(n), size=11, icon=ICONS[name])
+                    for name in PAGES}
+        self.collapsed: set = set()
         self.status_button = NeonButton(c, "ENGINE STOPPED", self.toggle_engine, t.RED, 12)
         self.mt5_button = NeonButton(c, "CONNECT MT5", self.toggle_mt5, t.CYAN)
         self.quick_button = NeonButton(c, "Edit risk settings", lambda: self.show_page("Risk Settings"), t.VIOLET)
@@ -224,6 +233,7 @@ class DashboardApp(PagesMixin, ctk.CTk):
         self.console = LogConsole(self)
         self.log_view = LogConsole(self, searchable=True, actions=(self.export_logs, self.open_log_folder))
         self._build_pages()
+        self._build_analytics()
 
     def _place(self, widget, x, y, w, h):
         widget.configure(width=max(20, int(w)), height=max(20, int(h)))
@@ -263,7 +273,8 @@ class DashboardApp(PagesMixin, ctk.CTk):
         {"Dashboard": self._layout_dashboard, "Market Watch": self._layout_market,
          "Channels & Groups": self._layout_channels, "Symbol Mapping": self._layout_symbols,
          "Risk Settings": self._layout_risk, "System Logs": self._layout_logs,
-         "Connection & Setup": self._layout_setup}[self.current_page](202, 70, W - 12, H - 12)
+         "Connection & Setup": self._layout_setup,
+         "Performance Analytics": self._layout_analytics}[self.current_page](202, 70, W - 12, H - 12)
         self.paint()
 
     def _draw_chrome(self, W, H):
@@ -280,18 +291,31 @@ class DashboardApp(PagesMixin, ctk.CTk):
         c.picture(0, 62, ("sidebar", side), bar_image(*side, True))
         c.seg([(190, 62), (190, H)], mix("#8FA6DD", t.VIOLET, .5), 1.4)
         c.seg([(193, 62), (193, H)], "#02030A", 3)
-        for i, name in enumerate(PAGES):
-            button = self.nav[name]
-            button.accent = t.CYAN if name == self.current_page else t.DIM
-            y = 72 + i * 34
-            button.draw((12, y, 178, y + 29))
-        top = 312
-        bottom = min(H - 126, top + 28 + 4 * 31 + 42)
-        c.panel((10, top, 180, bottom), t.VIOLET, glow=80)
-        c.text(22, top + 9, "QUICK CONTROLS", 9.5, t.VIOLET, True)
-        step = min(31, (bottom - top - 60) / 4)
-        self._quick_at = (top + 27, step)
-        self.quick_button.draw((20, bottom - 31, 170, bottom - 9))
+        limit = H - 120  # the MT5 and engine buttons live below this
+        shown = sum(len(names) for group, names in NAV if group not in self.collapsed)
+        step = max(22, min(31, (limit - 66 - 16 * len(NAV)) / max(1, shown)))
+        y = 66
+        for number, (group, names) in enumerate(NAV):
+            closed = group in self.collapsed
+            tag = f"group{number}"
+            c.text(16, y + 8, f"{'▸' if closed else '▾'}  {group}", 8.5, t.MUTED, True, anchor="w", tags=tag)
+            c.tag_bind(tag, "<ButtonRelease-1>", lambda _e, g=group: self.toggle_group(g))
+            y += 16
+            for name in names:
+                if closed:
+                    continue
+                button = self.nav[name]
+                button.accent = t.CYAN if name == self.current_page else t.DIM
+                button.draw((12, y, 178, y + step - 3))
+                y += step
+        self._quick_at = None
+        if limit - y >= 150:  # quick controls only when there is room under the menu
+            top = y + 6
+            bottom = min(limit, top + 28 + 4 * 31 + 42)
+            c.panel((10, top, 180, bottom), t.VIOLET, glow=80)
+            c.text(22, top + 9, "QUICK CONTROLS", 9.5, t.VIOLET, True)
+            self._quick_at = (top + 27, min(31, (bottom - top - 60) / 4))
+            self.quick_button.draw((20, bottom - 31, 170, bottom - 9))
         self.mt5_button.draw((12, H - 114, 178, H - 86))
         self.status_button.draw((10, H - 74, 180, H - 12))
 
@@ -370,6 +394,10 @@ class DashboardApp(PagesMixin, ctk.CTk):
         self._chart_box = (chart[0] + 14, y + 36, chart[2] - 10, chart[3] - 10)
 
     # -- actions --------------------------------------------------------------
+    def toggle_group(self, group: str) -> None:
+        self.collapsed ^= {group}
+        self.layout()
+
     def show_page(self, name: str) -> None:
         if name != self.current_page:
             self.current_page = name
@@ -588,7 +616,8 @@ class DashboardApp(PagesMixin, ctk.CTk):
             self._paint_market()
         painter = {"Channels & Groups": self._paint_channels, "Symbol Mapping": self._paint_symbols,
                    "Risk Settings": self._paint_risk, "System Logs": self._paint_logs,
-                   "Connection & Setup": self._paint_setup}.get(self.current_page)
+                   "Connection & Setup": self._paint_setup,
+                   "Performance Analytics": self._paint_analytics}.get(self.current_page)
         if painter:
             painter()
 
@@ -644,6 +673,8 @@ class DashboardApp(PagesMixin, ctk.CTk):
 
     def _paint_quick(self, tag, values):
         c = self.canvas
+        if not self._quick_at:
+            return
         top, step = self._quick_at
         for i, (key, name) in enumerate(QUICK):
             y = top + i * step
