@@ -14,3 +14,31 @@ mtime_ms = 1798075332268
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/faea5684-0b7b-4d18-8228-7a2f2871fff6/f4fb540f-963d-49b4-b228-a166ad69bf76"
 storage_version_token = "1798075333872179"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "l_HLlKTU7pZRDd79lDtRr"
+uri = "file://docs/development/redesign/01-dashboard.png"
+type = "image"
+title = "Proposed design: Dashboard"
+description = "Neon redesign with Market Watch cards; all figures are made up"
+logical_id = "86ab182f-b81b-46e3-bfe8-cc95379462d1"
+content_hash = "sha256:cbd705b984b5ecf30d08d04711d77bf3f4d2768ab943a13522a4e146e8b7a2b6"
+size = 621820
+mtime_ms = 1798079171265
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/86ab182f-b81b-46e3-bfe8-cc95379462d1/81d1b94f-6bda-42c5-a84f-0899a5e40333"
+storage_version_token = "1798079197890640"
+content_type = "image/png"
+
+[[outputs]]
+id = "pfxZyZq3dh8HFvA64GZFG"
+uri = "file://docs/development/redesign/02-market-watch.png"
+type = "image"
+title = "Proposed design: Market Watch"
+description = "Candlestick chart with read-only position overlays; all figures are made up"
+logical_id = "0b2e2d33-5508-4efd-a2a1-d9daca5da08b"
+content_hash = "sha256:5dc66687ba281ef23a40980374223a4e8fc8ffcf160e2bbd98f7f480e9208ef0"
+size = 480120
+mtime_ms = 1798079187717
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/0b2e2d33-5508-4efd-a2a1-d9daca5da08b/a5d04284-eb3d-435a-b300-26e07422381c"
+storage_version_token = "1798079198356780"
+content_type = "image/png"
