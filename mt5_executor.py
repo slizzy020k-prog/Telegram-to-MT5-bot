@@ -1774,7 +1774,9 @@ class MT5Executor:
         """Resolve DynamicRiskPolicy respecting monkeypatches on either config or mt5_executor."""
         proxy = SimpleNamespace(
             DYNAMIC_ATR_SLTP_ENABLED=_cfg("DYNAMIC_ATR_SLTP_ENABLED", DYNAMIC_ATR_SLTP_ENABLED),
-            DYNAMIC_SLTP_MODE=_cfg("DYNAMIC_SLTP_MODE", DYNAMIC_SLTP_MODE),
+            # Trading Central FX keeps the provider's own stop and targets; other channels use the setting.
+            DYNAMIC_SLTP_MODE=("FALLBACK_ONLY" if tcfx_channel.active()
+                               else _cfg("DYNAMIC_SLTP_MODE", DYNAMIC_SLTP_MODE)),
             DYNAMIC_ATR_TIMEFRAME=_cfg("DYNAMIC_ATR_TIMEFRAME", DYNAMIC_ATR_TIMEFRAME),
             DYNAMIC_ATR_PERIOD=_cfg("DYNAMIC_ATR_PERIOD", DYNAMIC_ATR_PERIOD),
             DYNAMIC_ATR_BASELINE_DOLLARS=_cfg("DYNAMIC_ATR_BASELINE_DOLLARS", DYNAMIC_ATR_BASELINE_DOLLARS),

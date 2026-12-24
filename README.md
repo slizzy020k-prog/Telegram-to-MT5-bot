@@ -397,8 +397,10 @@ Add `-1002439412709` to `CHANNEL_IDS`. Rules for this channel only:
 * One order for a single price; layers only for a stated range such as `3620-3626` or `ENTRY ZONE: 46000-46400`.
 * The balance-based lot cap always applies, even if the general cap setting is off.
 * Bracketed alternative prices are not used unless `TCFX_PRICE_SELECTION=ALTERNATIVE`.
-* `LOW LOTSIZE` is flagged; it reduces volume only if `TCFX_LOW_LOT_MULTIPLIER` is set.
-* The engine's entry stop/target setting (`DYNAMIC_SLTP_MODE`) applies as on other channels: `ADAPTIVE` can move the message's SL and TP; `FALLBACK_ONLY` keeps them.
+* `LOW LOTSIZE` is flagged; automatic lot sizing and the cap decide the size. If `TCFX_LOW_LOT_MULTIPLIER` is set, volume is reduced by it (skipped if that falls below the broker's minimum); it never raises a size above the cap.
+* The message's SL and targets are kept at entry (`FALLBACK_ONLY`), whatever `DYNAMIC_SLTP_MODE` is set to for other channels; only the usual small take-profit front-run applies. Breakeven, trailing and target lifting still manage the trade afterwards.
+* A completed signal (closed, or TP1 reached before entry) is not reopened by an "Active" reply.
+* Strategy Lab applies these rules to signal-file rows whose `provider` is `Trading Central FX` or the channel ID (lot caps are not modelled there).
 
 ### Connecting to MT5
 * The engine and the market monitor connect one at a time, each attempt limited to `MT5_INIT_TIMEOUT_MS` (default 5000). On Start, only the engine connects; prices follow once it has. If MT5 is not open or logged in, the screen shows an error instead of waiting.

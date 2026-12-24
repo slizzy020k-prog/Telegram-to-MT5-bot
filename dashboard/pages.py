@@ -354,7 +354,7 @@ class PagesMixin:
         return (
             f"{tcfx_channel.NAME} · {chat_id} · {on} · XAUUSD, BTCUSD · limit orders only",
             f"One order per price; up to {setting('MAX_ORDERS_PER_SIGNAL', '4')} layers for a stated range · "
-            f"{prices} prices · lot cap always on · low lot: {'×' + reduce if reduce else 'flagged, not reduced'}",
+            f"{prices} prices · provider SL/TP · lot cap always on · low lot: {'×' + reduce if reduce else 'flagged'}",
             f"Last signal: {value('parsed')}",
             f"Decision: {value('decision')} · requested {value('requested')} · permitted {value('permitted')} · "
             f"layers {value('layers')} · low lot {'yes' if last.get('low_lot') else 'no'} · {value('reason')}",

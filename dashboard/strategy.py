@@ -34,7 +34,7 @@ NOT_MODELLED = (
     "Lot caps, balance-based lot sizes, broker rejections, freeze levels and the delayed 'now' timer.",
     "The copier checks prices every second; this test only sees the prices in the file.",
     "Only gold has been compared with the copier; US30 channel orders follow their own rules.",
-    "Trading Central FX messages are read by that channel's own rules in the copier, not by this test.",
+    "Trading Central FX rules apply only to rows whose provider is 'Trading Central FX' or its channel ID.",
     "BTCXAU profit is in gold: set the rate to your account-currency value of one XAU.",
 )
 TIMEFRAMES = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600}
@@ -293,6 +293,13 @@ def lots_for(settings: SimpleNamespace, costs: Costs, count: int) -> List[float]
     return lots
 
 
+def _reduced(lots: List[float], multiplier: float, costs: Costs) -> List[float]:
+    """A channel's low-lot reduction: rounded down, and 0 (not placed) below the broker's minimum."""
+    step = costs.volume_step or 0.01
+    smaller = [round(math.floor(lot * multiplier / step + 1e-7) * step, 4) for lot in lots]
+    return [lot if lot >= costs.volume_min - 1e-9 else 0.0 for lot in smaller]
+
+
 def _front_run(price: float, side: str, final_tp, raw_tp1, pip: float, settings, digits: int) -> float:
     """Limit entries sit slightly towards the market, unless that leaves too little room to the target."""
     offset = float(settings.LIMIT_ENTRY_FRONT_RUN_OFFSET) * (pip / 0.10)
@@ -358,9 +365,17 @@ def plan_signal(number: int, raw: dict, bid: float, spread: float, atr: float, s
     stop_entry = bool(parsed.get("is_stop_order"))
     intent = str(parsed.get("order_intent") or ("STOP" if stop_entry else "AUTO")).upper()
 
+    # Trading Central FX: limit orders at the stated prices, and the provider's own stop and targets.
+    limit_only = bool(parsed.get("tcfx"))
+    if limit_only:
+        policy = replace(policy, sltp_mode="FALLBACK_ONLY")
+
+    def entry_at(value: float) -> float:
+        return round(value, digits) if limit_only else _front_run(value, side, final_tp, raw_tp1, pip, settings, digits)
+
     if parsed.is_zone and zone:
         tiers = zone.get_tiers(side)
-        shifted = {k: _front_run(float(v), side, final_tp, raw_tp1, pip, settings, digits) for k, v in tiers.items()}
+        shifted = {k: entry_at(float(v)) for k, v in tiers.items()}
         orders = [(_route("AUTO", side, shifted[n], bid, ask, pip, settings, n == "L1"), shifted[n])
                   for n in LAYERS[:most]]
         every = [float(v) for v in tiers.values()] + list(shifted.values())
@@ -371,9 +386,10 @@ def plan_signal(number: int, raw: dict, bid: float, spread: float, atr: float, s
     elif single:
         single = round(float(single), digits)
         stub = sl is None and not levels and not stop_entry and not parsed.get("is_limit_order")
-        count = 1 if stub or parsed.get("collapsed") or settings.SINGLE_PRICE_CONSOLIDATE_ORDERS else most
+        count = 1 if (stub or limit_only or parsed.get("collapsed")
+                      or settings.SINGLE_PRICE_CONSOLIDATE_ORDERS) else most
         stop_entry = stop_entry or intent == "STOP"
-        price = single if stop_entry else _front_run(single, side, final_tp, raw_tp1, pip, settings, digits)
+        price = single if stop_entry else entry_at(single)
         kind_of = "STOP" if stop_entry else intent
         orders = [(_route(kind_of, side, price, bid, ask, pip, settings, i == 0), price) for i in range(count)]
         sl_anchor = tp_anchor = price
@@ -386,6 +402,11 @@ def plan_signal(number: int, raw: dict, bid: float, spread: float, atr: float, s
         sl_anchor = tp_anchor = reference = quote
         pending, edge = False, None
 
+    if limit_only:  # a price the market has passed is missed, never chased
+        orders = [("limit", level) for _, level in orders if sign * (quote - level) > 0]
+        if not orders:
+            return None, "the market is already past the entry price"
+        reference = orders[0][1]
     refusal = _preflight(side, bid, ask, raw_tp1, sl, reference, pending, pip, settings)
     if refusal:
         return None, refusal
@@ -419,8 +440,13 @@ def plan_signal(number: int, raw: dict, bid: float, spread: float, atr: float, s
         tp1 = levels.get("TP1") or anchor + sign * float(settings.FALLBACK_TP1_PIPS) * pip
         final_tp = round(tp1 - sign * front_run, digits)
     lots = lots_for(settings, costs, len(orders))
+    reduce = float(parsed.get("tcfx_lot_multiplier") or 1.0)
+    if reduce < 1.0:
+        lots = _reduced(lots, reduce, costs)
+        if not any(lots):
+            return None, "the low lot size would be below the broker's minimum volume"
     layers = [Layer(f"L{i + 1}", kind, level, lots[i], sl=float(sl), initial_sl=float(sl), tp=float(final_tp))
-              for i, (kind, level) in enumerate(orders)]
+              for i, (kind, level) in enumerate(orders) if lots[i] > 0]
     # Orders that have not filled are only cancelled by TP1 once price has been at the entry.
     armed = any(k == "market" for k, _ in orders) or edge is None
     if not armed:
@@ -837,6 +863,7 @@ def _costs_for(symbol: str, costs: Costs) -> Costs:
 def replay(steps: Sequence[Step], signals: Sequence[dict], settings, costs: Costs, manage: bool = True):
     """(executed signals, notes). Steps are processed once, in order: nothing later is consulted."""
     import parser
+    import tcfx_channel
 
     notes: List[str] = []
     queue = sorted(signals, key=lambda s: s["time"])
@@ -865,8 +892,15 @@ def replay(steps: Sequence[Step], signals: Sequence[dict], settings, costs: Cost
                      if s.provider == (raw.get("provider") or "") and not _done(s)}
             unnamed = could_be_btcxau_follow_up(raw["text"])
             options = dict(message_id=position, log_output=False, validate_sanity=False)
-            parsed = parser.parse_message(raw["text"], btcxau_context=unnamed and kinds == {True}, **options)
-            if parsed and parsed.get("event_type") == "NEW_SIGNAL":
+            own_format = tcfx_channel.is_provider(raw.get("provider"))
+            context = unnamed and kinds == {True}
+            if own_format:
+                parsed = tcfx_channel.parse(raw["text"], remember=False, btcxau_context=context, **options)
+                if parsed and parsed.get("tcfx"):
+                    parsed["tcfx_lot_multiplier"] = tcfx_channel.lot_multiplier.get()
+            else:
+                parsed = parser.parse_message(raw["text"], btcxau_context=context, **options)
+            if parsed and parsed.get("event_type") == "NEW_SIGNAL" and not own_format:
                 parsed = parser.finalize_signal_sanity(parsed, live_price=step.open, log_output=False)
             parsed = parser.collapse_narrow_zone(parsed)
             if parsed and parsed.get("event_type") == "TRADE_MANAGEMENT":

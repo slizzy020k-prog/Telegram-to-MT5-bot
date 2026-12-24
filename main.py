@@ -5570,6 +5570,12 @@ async def _handle_trade_management_action(
             or target_signal.get("runner_ticket")
         )
         is_closed_state = curr_st in ("CLOSED", "FULL_CLOSED", "CANCELLED")
+        if tcfx_channel.is_channel(target_chat_id if target_chat_id is not None else chat_id):
+            if curr_st in ("CLOSED", "FULL_CLOSED", "INVALIDATED_TP1", "ABORTED_PRICE_GUARD"):
+                logger.info(f"Signal {target_msg_id} is completed (status={curr_st}); it is not reactivated.")
+                tcfx_channel.record(decision="Not reactivated", reason="the signal is already completed")
+                return
+            tcfx_channel.use_low_lot(target_signal.get("raw_text") or "")
         if (
             curr_st in ("ACTIVE", "RUNNER_ACTIVE", "BE_APPLIED", "PARTIAL_CLOSED", "OPEN", "PARTIAL_FILLED")
             or (not is_closed_state and has_live_tkts)
