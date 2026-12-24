@@ -80,6 +80,9 @@ class Quote:
     volume_step: Optional[float] = None
     contract_size: Optional[float] = None
     trade_mode: Optional[str] = None
+    previous_close: Optional[float] = None
+    day_volume: Optional[float] = None
+    volatility: Optional[float] = None  # average range of the last 14 M5 bars
 
 
 @dataclass(frozen=True)
@@ -223,6 +226,7 @@ class Mt5Source:
         self._tick_id: Dict[str, tuple] = {}
         self._changed: Dict[str, float] = {}
         self._day: Dict[str, Tuple[float, tuple]] = {}
+        self._extra: Dict[str, tuple] = {}
         self._spark: Dict[str, Deque[float]] = {}
         self._spark_at: Dict[str, float] = {}
         self._candles: Dict[Tuple[str, str], List[Candle]] = {}
@@ -470,6 +474,7 @@ class Mt5Source:
                 if bars is not None and len(bars) == 2:
                     day = (float(bars[-1]["high"]), float(bars[-1]["low"]), float(bars[-2]["close"]))
                     self._day[key] = (now, day)
+                    self._extra[key] = self._day_extra(symbol, bars[-1])
             spark = self._spark.get(key)
             if spark is None:
                 bars = self._call("copy_rates_from_pos", symbol, _MT5_TIMEFRAMES["M1"], 0, 60)
@@ -488,8 +493,22 @@ class Mt5Source:
                 bid, ask, int(getattr(info, "digits", 2)), ask - bid,
                 100.0 * (bid - previous_close) / previous_close if previous_close else None,
                 max(high, bid) if high else None, min(low, bid) if low else None,
-                updated, direction, tuple(spark), *_specs(info),
+                updated, direction, tuple(spark), *_specs(info), previous_close, *self._extra.get(key, (None, None)),
             )
+
+    def _day_extra(self, symbol: str, today: Any) -> tuple:
+        """(today's tick volume, average M5 range); None where unavailable."""
+        def read(bar: Any, name: str) -> Optional[float]:
+            try:
+                return float(bar[name])
+            except (KeyError, IndexError, ValueError, TypeError):
+                return None
+
+        recent = self._call("copy_rates_from_pos", symbol, _MT5_TIMEFRAMES["M5"], 0, 14)
+        ranges = [high - low for high, low in ((read(b, "high"), read(b, "low")) for b in
+                                               (recent if recent is not None else ()))
+                  if high is not None and low is not None]
+        return read(today, "tick_volume"), sum(ranges) / len(ranges) if ranges else None
 
     def _poll_candles(self, key: str, timeframe: str) -> None:
         quote = self._quotes.get(key)
@@ -687,7 +706,8 @@ class SimSource:
                 key, instrument.name, key, LIVE_TICK, price, round(price + spread, digits), digits, spread,
                 100.0 * (price - self._previous[key]) / self._previous[key], max(day), min(day), now,
                 1 if price >= last else -1, tuple(self._spark[key]), 0.01, 50.0, 0.01,
-                100.0 if key == "XAUUSD" else 1.0, "Full trading",
+                100.0 if key == "XAUUSD" else 1.0, "Full trading", self._previous[key],
+                float(1000 + len(self._spark[key]) * 37), step * 3,
             ))
         cache = self._candles.get((chart_key, timeframe))
         if cache is None:

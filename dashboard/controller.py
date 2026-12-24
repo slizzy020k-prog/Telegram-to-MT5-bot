@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, Optional
 
 import audit
 import entry_gate
-from dashboard import analytics, intelligence, market as md, models as m
+from dashboard import analytics, intelligence, market as md, market_intel, models as m
 from dashboard import health
 from dashboard.health import ConnectionMonitor
 from dashboard.live_backend import LiveBackend
@@ -45,6 +45,7 @@ class CopierController:
         self._atr: dict = {}  # ticket -> [(time, atr, stop)] observed while running
         self.monitor = ConnectionMonitor(self._link_event)
         self._sim_started = time.time()
+        self._intel = None
         self.logs = LogBridge()
         self.events: "queue.Queue[tuple]" = queue.Queue()
         self._live = live_backend or LiveBackend(self.store, self.logs)
@@ -63,6 +64,23 @@ class CopierController:
         self.market = md.MarketWorker(
             self._market_sim if simulation else self._market_live, self.store.refresh_ms(),
             engine_alive=lambda: self._live.alive, on_error=lambda text: self.events.put(("error", text)))
+
+    # -- market intelligence (information only) ---------------------------------
+    @property
+    def intel(self) -> market_intel.MarketIntel:
+        if self._intel is None:
+            self._intel = market_intel.MarketIntel(self.store.data_dir)
+        return self._intel
+
+    def market_alerts(self) -> list:
+        """New informational alerts. Feeds are only fetched in the background if an alert needs them."""
+        intel = self.intel
+        if any(v for k, v in intel.alerts.items() if k != "sessions"):
+            intel.refresh()
+        messages = intel.due_alerts() if any(intel.alerts.values()) else []
+        for message in messages:
+            self.logs.add("info", f"Market alert: {message}", time.time())
+        return messages
 
     # -- history (read-only) ----------------------------------------------------
     def data_file(self, setting: str, name: str):

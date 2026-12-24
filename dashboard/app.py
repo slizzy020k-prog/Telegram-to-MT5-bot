@@ -20,11 +20,12 @@ from dashboard.neon import (NeonButton, Surface, TextHandle, backdrop, bar_image
                             mix)
 from dashboard.analytics_page import AnalyticsPage
 from dashboard.intelligence_page import IntelligencePage
+from dashboard.market_intel_page import MarketIntelPage
 from dashboard.pages import PagesMixin
 
 NAV = (("TRADING", ("Dashboard", "Market Watch")),
        ("ANALYTICS", ("Performance Analytics",)),
-       ("INTELLIGENCE", ("Trade Intelligence", "Channels & Groups")),
+       ("INTELLIGENCE", ("Trade Intelligence", "Market Intelligence", "Channels & Groups")),
        ("CONFIGURATION", ("Symbol Mapping", "Risk Settings", "Connection & Setup")),
        ("SYSTEM", ("System Logs",)))
 PAGES = tuple(name for _, names in NAV for name in names)
@@ -145,7 +146,7 @@ class LogConsole(ctk.CTkFrame):
         self.redraw()
 
 
-class DashboardApp(IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
+class DashboardApp(MarketIntelPage, IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
     def __init__(self, controller: CopierController, confirm: Optional[Callable[[str, str], bool]] = None,
                  poll_ms: int = 250):
         ctk.set_appearance_mode("dark")
@@ -216,6 +217,9 @@ class DashboardApp(IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
         self.auto_button = NeonButton(c, "Auto", self.chart.toggle_auto, size=10)
         self.full_button = NeonButton(c, "Full screen", self.toggle_fullscreen, t.VIOLET, 10)
         self.fullscreen = False
+        self.toast = ctk.CTkButton(self, text="", command=self.dismiss_toast, fg_color="#173A63",
+                                   hover_color="#1F4E8C", text_color=t.TEXT, border_width=1, border_color=t.CYAN,
+                                   height=38, corner_radius=10)
         self.overlay_var = ctk.StringVar(value="Overlays")
         self.overlay_menu = ctk.CTkOptionMenu(self, values=["—"], command=self.toggle_overlay,
                                               variable=self.overlay_var, fg_color=t.WELL, bg_color=t.PANEL,
@@ -241,6 +245,9 @@ class DashboardApp(IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
         self._build_pages()
         self._build_analytics()
         self._build_intelligence()
+        self._build_market_intel()
+        self._toast_until, self._toast_text = 0.0, ""
+        self._alerts_at = 0.0
 
     def _place(self, widget, x, y, w, h):
         widget.configure(width=max(20, int(w)), height=max(20, int(h)))
@@ -282,7 +289,8 @@ class DashboardApp(IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
          "Risk Settings": self._layout_risk, "System Logs": self._layout_logs,
          "Connection & Setup": self._layout_setup,
          "Performance Analytics": self._layout_analytics,
-         "Trade Intelligence": self._layout_intelligence}[self.current_page](202, 70, W - 12, H - 12)
+         "Trade Intelligence": self._layout_intelligence,
+         "Market Intelligence": self._layout_market_intel}[self.current_page](202, 70, W - 12, H - 12)
         self.paint()
 
     def _draw_chrome(self, W, H):
@@ -419,6 +427,28 @@ class DashboardApp(IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
         """Markers and accepted stop moves for the charted instrument, in broker server time."""
         self.chart.markers, self.chart.stop_lines = self.controller.chart_history(self.chart.overlays)
 
+    def _show_alerts(self) -> None:
+        """Informational pop-up in the corner; click to dismiss. Nothing else happens."""
+        now = time.monotonic()
+        if now - self._alerts_at >= 5:
+            self._alerts_at = now
+            messages = self.controller.market_alerts()
+            if messages:
+                self.show_toast("  ·  ".join(messages[:2]) + (f"  (+{len(messages) - 2} more in System Logs)"
+                                                             if len(messages) > 2 else ""))
+        if self._toast_text and now > self._toast_until:
+            self._toast_text = ""
+            self.toast.place_forget()
+
+    def show_toast(self, text: str) -> None:
+        self._toast_text, self._toast_until = text, time.monotonic() + 12
+        self.toast.configure(text="ⓘ  " + text[:220])
+        self.toast.place(relx=1.0, rely=1.0, x=-18, y=-18, anchor="se")
+        self.toast.lift()
+
+    def dismiss_toast(self) -> None:
+        self._toast_until = 0.0
+
     def toggle_group(self, group: str) -> None:
         self.collapsed ^= {group}
         self.layout()
@@ -540,6 +570,7 @@ class DashboardApp(IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
             (messagebox.showerror if kind == "error" else messagebox.showinfo)("Copier", text, parent=self)
         snap, market = self.controller.get_dashboard_snapshot(), self.controller.get_market_snapshot()
         self.controller.check_links(snap, market)
+        self._show_alerts()
         self.render(snap, market)
 
     def render(self, snap: m.Snapshot, market: Optional[md.MarketSnapshot] = None) -> None:
@@ -643,7 +674,8 @@ class DashboardApp(IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
                    "Risk Settings": self._paint_risk, "System Logs": self._paint_logs,
                    "Connection & Setup": self._paint_setup,
                    "Performance Analytics": self._paint_analytics,
-                   "Trade Intelligence": self._paint_intelligence}.get(self.current_page)
+                   "Trade Intelligence": self._paint_intelligence,
+                   "Market Intelligence": self._paint_market_intel}.get(self.current_page)
         if painter:
             painter()
 
