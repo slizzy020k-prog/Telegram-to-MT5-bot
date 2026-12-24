@@ -101,6 +101,11 @@ def block_reason(chat_id: Any = None) -> Optional[str]:
     return None
 
 
+def source_chat() -> Any:
+    """The chat whose message is being handled, or None."""
+    return _source_chat.get()
+
+
 @contextlib.contextmanager
 def from_chat(chat_id: Any) -> Iterator[None]:
     token = _source_chat.set(chat_id)

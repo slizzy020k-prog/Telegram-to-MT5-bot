@@ -1896,6 +1896,19 @@ _GEO_HEADER_ALLOWLIST = {
 }
 
 
+# A range narrower than this is one spot: splitting it would stack orders almost on top of each other.
+MIN_ZONE_PIPS = 5.0
+
+
+def collapse_narrow_zone(action: Any) -> Any:
+    """Turn a too-narrow range such as `3700 (3699.75)` into one entry at its first tier."""
+    tiers = action.get("entry_tiers") if action is not None and action.get("is_zone") else None
+    if tiers and tiers["top"] - tiers["bottom"] < MIN_ZONE_PIPS * _symbol_pip_size(action.get("symbol")) - 1e-9:
+        price = compute_zone_4tiers(tiers["top"], tiers["bottom"], action.get("direction", "BUY"))["L1"]
+        action.update(is_zone=False, single_price=price, entry_tiers=None, zone_tiers=None, collapsed=True)
+    return action
+
+
 def _try_repair_zone_typo(
     raw_p1: str,
     raw_p2: str,

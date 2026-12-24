@@ -224,7 +224,8 @@ class SettingsStore:
         return ([], errors) if errors else self._write(clean)
 
     def channel_ids(self) -> List[str]:
-        return parse_channels(self.get("CHANNEL_IDS"))
+        # Telegram reports this supergroup with the -100 prefix; the engine does the same mapping.
+        return ["-1002439412709" if c == "-2439412709" else c for c in parse_channels(self.get("CHANNEL_IDS"))]
 
     def _write(self, changed: Dict[str, str]) -> Tuple[List[str], List[str]]:
         shadowed = [k for k in changed if k in self._external and k in os.environ]

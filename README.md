@@ -388,6 +388,18 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 * Before any new market or pending order the copier asks MT5 for the required margin (`order_calc_margin`) and adds the margin of pending orders. If it does not fit free margin, or MT5 cannot say, the order is rejected. Volume is never changed to make it fit.
 * Risk Settings has Lot cap, Positions and Policy views fed by the running engine (`engine_telemetry.json`).
 
+### Stacked entries
+A range narrower than 5 pips (for example `3700 (3699.75)`) is one price and gets one order. A range edited down to one price keeps one resting order.
+
+### Trading Central FX | Elite VIP
+Add `-1002439412709` to `CHANNEL_IDS`. Rules for this channel only:
+* Limit orders only, at the stated price. A price the market has already passed is skipped.
+* One order for a single price; layers only for a stated range such as `3620-3626` or `ENTRY ZONE: 46000-46400`.
+* The balance-based lot cap always applies, even if the general cap setting is off.
+* Bracketed alternative prices are not used unless `TCFX_PRICE_SELECTION=ALTERNATIVE`.
+* `LOW LOTSIZE` is flagged; it reduces volume only if `TCFX_LOW_LOT_MULTIPLIER` is set.
+* The engine's entry stop/target setting (`DYNAMIC_SLTP_MODE`) applies as on other channels: `ADAPTIVE` can move the message's SL and TP; `FALLBACK_ONLY` keeps them.
+
 ### Connecting to MT5
 * The engine and the market monitor connect one at a time, each attempt limited to `MT5_INIT_TIMEOUT_MS` (default 5000). On Start, only the engine connects; prices follow once it has. If MT5 is not open or logged in, the screen shows an error instead of waiting.
 

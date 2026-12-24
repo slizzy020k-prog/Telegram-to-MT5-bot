@@ -129,6 +129,7 @@ from us30_channel import (
     resolve_us30_order_lot,
 )
 from parser import (
+    collapse_narrow_zone,
     parse_message,
     finalize_signal_sanity,
     SignalAction,
@@ -142,6 +143,7 @@ from parser import (
 )
 import audit
 import entry_gate
+import tcfx_channel
 from mt5_executor import MT5Executor
 from state_manager import StateManager, _chat_ids_match
 from trade_ledger import TradeLedger
@@ -5670,6 +5672,7 @@ async def _handle_trade_management_action(
                 raw_tp4=target_signal.get("raw_tp4"),
                 raw_tp5=target_signal.get("raw_tp5"),
                 tp_levels=tp_levels or None,
+                max_layers=1 if STAGED_MARKET_ENTRY else None,  # market layers share one price
             )
 
         if not mk_tkts and not pd_tkts:
@@ -6047,7 +6050,7 @@ async def _handle_new_message_unlocked(event: Any) -> Optional[Tuple[Optional[st
         logger.info(f"Message ID {msg_id} filtered out (noise, recap, or ignored symbol).")
         return None
 
-    if parsed.event_type == "NEW_SIGNAL" or parsed.is_entry:
+    if (parsed.event_type == "NEW_SIGNAL" or parsed.is_entry) and not parsed.get("tcfx"):
         sig_sym = getattr(parsed, "symbol", None) or DEFAULT_SYMBOL
         tick = await _mt5_call(executor.get_tick, sig_sym)
         live_price = getattr(tick, "bid", None) if tick else None
@@ -6156,6 +6159,8 @@ async def _handle_new_message_unlocked(event: Any) -> Optional[Tuple[Optional[st
         entry_gate.record_signal(chat_id, msg_id, symbol, direction, skipped=blocked)
         if blocked:
             logger.warning(f"Signal {msg_id} in chat {chat_id} not executed: {blocked}")
+            if parsed.get("tcfx"):
+                tcfx_channel.record(decision="Not executed", reason=blocked)
             return None
         sl = parsed.sl if parsed.sl_valid else None
         final_tp = parsed.final_tp
@@ -6200,6 +6205,8 @@ async def _handle_new_message_unlocked(event: Any) -> Optional[Tuple[Optional[st
         )
         if not passed:
             logger.warning(f"Pre-flight safety check failed for Msg ID {msg_id}: {reason}")
+            if parsed.get("tcfx"):
+                tcfx_channel.record(decision="Blocked before ordering", reason=reason)
             return f"⚠️ **Order Blocked by Pre-Flight**: {reason}", False
 
         logger.info(
@@ -6251,7 +6258,7 @@ async def _handle_new_message_unlocked(event: Any) -> Optional[Tuple[Optional[st
                 tp_levels=tp_levels or None,
                 order_intent=order_intent,
                 is_stop_order=is_stop_order,
-                max_layers=1 if is_single_stub else None,
+                max_layers=1 if is_single_stub or parsed.get("collapsed") else None,
             )
             zone_completed = (len(layers_data) >= MAX_ORDERS_PER_SIGNAL) and not is_single_stub
         elif float(SELL_NOW_DELAY_SECONDS) <= 0.0:
@@ -6361,6 +6368,8 @@ async def _handle_new_message_unlocked(event: Any) -> Optional[Tuple[Optional[st
         if not market_tickets and not pending_tickets:
             err_reason = getattr(executor, "last_error", None) or "Broker rejected order(s)"
             logger.error(f"Signal ID {msg_id} produced 0 orders ({err_reason}); skipping state creation.")
+            if parsed.get("tcfx"):
+                tcfx_channel.record(decision="Rejected", reason=str(err_reason))
             reject_alert = (
                 f"❌ **Order Rejected by MT5 [ID: {msg_id}]**\n"
                 f"• Direction: `{direction}` {symbol}\n"
@@ -6400,6 +6409,13 @@ async def _handle_new_message_unlocked(event: Any) -> Optional[Tuple[Optional[st
                     recorded_ent = float(_lv["target_price"])
                     break
         extra_dyn = {"dynamic_risk": dyn_n["dynamic_risk"]} if dyn_n["dynamic_risk"] is not None else {}
+        if parsed.get("tcfx"):
+            placed = [float(v.get("lot") or 0.0) for v in (layers_data or {}).values() if v.get("ticket")]
+            cap = getattr(executor, "last_cap_decision", None) or {}
+            tcfx_channel.record(
+                decision="Order placed", reason=str(getattr(executor, "last_allocation_warning", "") or ""),
+                requested=cap.get("requested", round(sum(placed), 2)), permitted=round(sum(placed), 2),
+                layers=len(placed))
         created_sig = state_mgr.create_signal(
             message_id=msg_id,
             chat_id=chat_id,
@@ -6483,6 +6499,8 @@ def _btcxau_follow_up(chat_id: Any, text: str, *, reply_to: Any = None, edited: 
 
 def _parse_channel_message(chat_id: Any, text: str, *, edited: Any = None, **options: Any) -> Tuple[Any, str]:
     """`parse_message` plus the BTCXAU association; never falls back to gold for a BTCXAU follow-up."""
+    if tcfx_channel.is_channel(chat_id):
+        return collapse_narrow_zone(tcfx_channel.parse(text, **options)), ""
     link = _btcxau_follow_up(chat_id, text, reply_to=options.get("reply_to_msg_id"), edited=edited)
     if link not in ("linked", "channel"):
         parsed = parse_message(text, **options)
@@ -6491,7 +6509,7 @@ def _parse_channel_message(chat_id: Any, text: str, *, edited: Any = None, **opt
         if link == "channel" and parsed is not None and (parsed.event_type == "NEW_SIGNAL" or parsed.is_entry):
             # A new entry is not a follow-up: without small prices it keeps its usual meaning.
             parsed = None if has_small_decimal_price(text) else parse_message(text, **options)
-    return parsed, link
+    return collapse_narrow_zone(parsed), link
 
 
 async def handle_new_message(event: Any) -> None:
@@ -6854,7 +6872,7 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
     )
     if parsed is None:
         return None
-    if parsed.event_type == "NEW_SIGNAL" or parsed.is_entry:
+    if (parsed.event_type == "NEW_SIGNAL" or parsed.is_entry) and not parsed.get("tcfx"):
         eff_live = live_price if live_price is not None else entry_ref_price
         alt_probe = copy.deepcopy(parsed)
         parsed = finalize_signal_sanity(parsed, live_price=eff_live, log_output=False)
@@ -6880,6 +6898,15 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
             f"TPs={parsed['tp_levels']} | FinalTP={parsed['final_tp']} | "
             f"ProximityClose={parsed['proximity_close_price']}"
         )
+
+    # A range edited down to one price must not move every resting layer onto that price.
+    narrowed = bool(not parsed.zone and parsed.single_price is not None and existing_signal.get("is_zone"))
+    if parsed.get("tcfx"):
+        if (str(parsed.direction).upper() != str(direction).upper()
+                or (str(parsed.symbol).upper().startswith("BTC")) != (str(symbol).upper().startswith("BTC"))):
+            tcfx_channel.record(decision="Edit ignored", reason="the edit changes the direction or instrument")
+            return (f"⚠️ **Edit not applied [ID: {msg_id}]**: it changes the direction or instrument. "
+                    "Existing orders are unchanged.", False)
 
     if parsed.event_type == "TRADE_MANAGEMENT":
         existing_signal["raw_text"] = raw_text
@@ -7463,6 +7490,15 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
             )
         desired_pending_targets = {lk: sp_rounded for lk in layers.keys()}
 
+    if narrowed:
+        # Zone edited to one price: at most one unfilled order may remain, none if a layer has filled.
+        resting = [n for n, d in layers.items() if isinstance(d, dict) and d.get("ticket") in pending_tickets]
+        for l_name in resting[0 if market_tickets else 1:]:
+            ticket = layers[l_name]["ticket"]
+            if await _mt5_call(executor.cancel_pending_order, ticket):
+                pending_tickets.remove(ticket)
+                layers[l_name].update(status="CANCELLED", ticket=None)
+
     retiered_tickets: set = set()
     if desired_pending_targets and pending_tickets and not existing_signal.get("tp1_reached"):
         for l_name, l_data in list(layers.items()):
@@ -7871,6 +7907,8 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
         "zone_completed": zone_completed,
         "raw_text": raw_text,
     }
+    if narrowed:
+        signal_updates.update(zone=None, is_zone=False, is_zone_order=False, zone_completed=False)
     if _is_num(existing_signal.get("recorded_entry_price")):
         signal_updates["recorded_entry_price"] = existing_signal["recorded_entry_price"]
     if existing_signal.get("first_fill_at"):
@@ -8944,6 +8982,7 @@ async def handle_saved_messages_command(event: Any) -> None:
                 raw_tp4=raw_tp4,
                 raw_tp5=raw_tp5,
                 tp_levels=tp_levels or None,
+                max_layers=1 if STAGED_MARKET_ENTRY else None,
             )
 
         if not market_tickets and not pending_tickets:

@@ -16,6 +16,7 @@ import MetaTrader5 as mt5
 import audit
 import entry_gate
 import mt5_link
+import tcfx_channel
 
 import config as _config
 from instruments import (
@@ -636,6 +637,11 @@ def _get_runner_fsm_stage(signal_data: Optional[Dict[str, Any]]) -> int:
     if not in_runner_phase:
         return 0
     return min(4, max(1, cleared_stage, idx_stage))
+
+
+def _lot_cap_on() -> bool:
+    """The configured high-risk lot cap, which one channel always has."""
+    return tcfx_channel.active() or bool(_cfg("ENFORCE_HIGH_RISK_LOT_CAP", ENFORCE_HIGH_RISK_LOT_CAP))
 
 
 class MT5Executor:
@@ -2510,10 +2516,23 @@ class MT5Executor:
         allow_duplicate_market: bool = False,
     ) -> Tuple[Optional[int], str]:
         """
+        if tcfx_channel.active():
+            return False
         Route a single layer to MARKET, LIMIT, or STOP based on explicit order_intent
         and current bid/ask vs target_price.
         """
         intent = (order_intent or "AUTO").strip().upper()
+        if tcfx_channel.active():
+            # Limit orders only: a price the market has passed is missed, never chased.
+            buy = str(direction).upper() == "BUY"
+            quote = getattr(tick, "ask" if buy else "bid", None)
+            if not quote or target_price is None or (target_price >= quote if buy else target_price <= quote):
+                self.last_error = f"Missed entry: the market is already past {target_price}; no order placed"
+                logger.warning(self.last_error)
+                return None, "FAILED"
+            ticket = self.place_limit_order(symbol=symbol, direction=direction, price=target_price, lot=lot,
+                                            sl=sl, tp=tp, comment=limit_comment)
+            return (ticket, "LIMIT") if ticket else (None, "FAILED")
         if self._layer_will_execute_at_market(
             symbol=symbol,
             direction=direction,
@@ -2632,6 +2651,17 @@ class MT5Executor:
         else:
             scaled = scale_layer_lots(eff_base, eff_mult, sym_info)
 
+        reduce = tcfx_channel.lot_multiplier.get() if tcfx_channel.active() else 1.0
+        if reduce < 1.0:
+            # Round down only: a layer that would fall below the broker's minimum is not placed.
+            vol_min, _, vol_step, dec = _extract_symbol_volume_limits(sym_info)
+            smaller = [round(int(v * reduce / vol_step + 1e-7) * vol_step, dec) for v in scaled]
+            scaled = [v if v >= vol_min - 1e-9 else 0.0 for v in smaller]
+            if sum(scaled) <= 0.0:
+                warn = "Low lot size would be below the broker's minimum volume"
+                self.last_allocation_warning = warn
+                return [0.0, 0.0, 0.0, 0.0], warn
+
         if market_mask is None:
             is_market = [True, True, True, True]
         else:
@@ -2644,7 +2674,7 @@ class MT5Executor:
             warn = "Account balance unavailable or not positive; no new exposure"
             self.last_allocation_warning = warn
             return [0.0, 0.0, 0.0, 0.0], warn
-        enforcing = cap_trades or bool(_cfg("ENFORCE_HIGH_RISK_LOT_CAP", ENFORCE_HIGH_RISK_LOT_CAP))
+        enforcing = cap_trades or bool(_lot_cap_on())
         if (
             enforcing
             and bool(_cfg("LOT_CAP_INCLUDE_PENDING", True))
@@ -2690,7 +2720,7 @@ class MT5Executor:
             self.last_allocation_warning = warn
             return capped, warn
 
-        enforce_cap = _cfg("ENFORCE_HIGH_RISK_LOT_CAP", ENFORCE_HIGH_RISK_LOT_CAP)
+        enforce_cap = _lot_cap_on()
         if not enforce_cap or (self.dry_run and self._dry_run_capital is None):
             self.last_allocation_warning = None
             return scaled, None
@@ -3133,7 +3163,7 @@ class MT5Executor:
         provided at least $1.00 (10 pips) of profit room remains to TP1/final_tp.
         """
         raw_off = float(_cfg("LIMIT_ENTRY_FRONT_RUN_OFFSET", LIMIT_ENTRY_FRONT_RUN_OFFSET))
-        if raw_off <= 0.0:
+        if raw_off <= 0.0 or tcfx_channel.active():  # that channel's prices are used as stated
             return round(float(target_price), digits)
         scale = (pip_size / 0.10) if pip_size > 0 else 1.0
         off = raw_off * scale
@@ -3399,6 +3429,8 @@ class MT5Executor:
         direction_norm, resolved_sym, tick, _, digits, pip_size = prereq
 
         eff_max_layers = max_layers
+        if tcfx_channel.active():
+            eff_max_layers, layers_subset = 1, None
         if (
             eff_max_layers is None
             and layers_subset is None
@@ -5014,7 +5046,7 @@ class MT5Executor:
         """With balance-based sizing or the cap on, a live order needs a known, positive balance."""
         if self.dry_run or not (
             _cfg("AUTO_ADJUST_LOTS_TO_BALANCE", AUTO_ADJUST_LOTS_TO_BALANCE)
-            or _cfg("ENFORCE_HIGH_RISK_LOT_CAP", ENFORCE_HIGH_RISK_LOT_CAP)
+            or _lot_cap_on()
         ):
             return False
         return _num(self.get_account_financials().get("balance", 0.0), 0.0) <= 0.0
@@ -5093,7 +5125,7 @@ class MT5Executor:
         vol_min, _, vol_step, dec = _extract_symbol_volume_limits(sym_info)
         norm_req = normalize_lot_to_symbol(float(requested_lot), sym_info) if sym_info else round(float(requested_lot), 2)
 
-        if not _cfg("ENFORCE_HIGH_RISK_LOT_CAP", ENFORCE_HIGH_RISK_LOT_CAP):
+        if not _lot_cap_on():
             return norm_req, None
 
         if self.dry_run and self._dry_run_capital is None:
@@ -5134,7 +5166,7 @@ class MT5Executor:
         as total exposure increased from prev_lots to new_lots.
         Returns no alerts when ENFORCE_HIGH_RISK_LOT_CAP is disabled (unlimited mode).
         """
-        if not _cfg("ENFORCE_HIGH_RISK_LOT_CAP", ENFORCE_HIGH_RISK_LOT_CAP):
+        if not _lot_cap_on():
             return []
         status = self.get_risk_exposure_status()
         low_l = status["low_risk_lots"]

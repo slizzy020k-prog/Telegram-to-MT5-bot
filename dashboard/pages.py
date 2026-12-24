@@ -20,6 +20,8 @@ from PIL import Image, ImageDraw
 
 import audit
 from policy_settings import env_block
+import entry_gate
+import tcfx_channel
 from dashboard import diagnostics as diag, health, market as md, models as m, sysmon, theme as t
 from dashboard.chart import price_text
 from dashboard.neon import NeonButton, mix
@@ -259,12 +261,19 @@ class PagesMixin:
         rows = self._channel_rows()
         service = self.controller.telegram.state
         key = (tuple((r[0], r[1].name, r[1].reachable, r[1].detail, r[2], r[3]) for r in rows), self._channel_page,
-               service.detail, service.busy)
+               service.detail, service.busy, self.tcfx_lines())
         self._region("channels", key, lambda tag: self._draw_channels(tag, rows, service))
 
     def _draw_channels(self, tag, rows, service):
         c = self.canvas
         x0, y0, x1, y1 = self._channel_area
+        policy = self.tcfx_lines()
+        if policy:
+            y1 -= 92
+            c.panel((x0, y1 + 4, x1, y1 + 90), t.VIOLET, 12, 60, tags=tag)
+            for n, text in enumerate(policy):
+                c.text(x0 + 12, y1 + 17 + n * 20, text[: int((x1 - x0 - 24) / 5.2)], 9.5,
+                       t.TEXT if n == 0 else t.MUTED, anchor="w", tags=tag)
         columns = 3 if x1 - x0 > 1000 else 2
         lines = max(1, int((y1 - 30 - y0 + 10) // 196))
         per_page = min(CHANNEL_SLOTS, columns * lines)
@@ -328,6 +337,28 @@ class PagesMixin:
         else:
             self.prev_button.hide()
             self.next_button.hide()
+
+    def tcfx_lines(self) -> tuple:
+        """The Trading Central FX channel's rules and what the engine last did; empty if it is not listed."""
+        store = self.controller.store
+        wanted = entry_gate.chat_key(tcfx_channel.CHANNEL_ID)
+        chat_id = next((c for c in self.controller.channel_ids() if entry_gate.chat_key(c) == wanted), None)
+        if chat_id is None:
+            return ()
+        setting = lambda name, default: (store.get(name) or default).strip()
+        prices = setting("TCFX_PRICE_SELECTION", "PRIMARY").upper()
+        reduce = setting("TCFX_LOW_LOT_MULTIPLIER", "")
+        last = tcfx_channel.read_status(store.data_dir)
+        on = "Enabled" if self.controller.channel_enabled(chat_id) else "Disabled"
+        value = lambda name: "—" if last.get(name) in (None, "") else str(last[name])
+        return (
+            f"{tcfx_channel.NAME} · {chat_id} · {on} · XAUUSD, BTCUSD · limit orders only",
+            f"One order per price; up to {setting('MAX_ORDERS_PER_SIGNAL', '4')} layers for a stated range · "
+            f"{prices} prices · lot cap always on · low lot: {'×' + reduce if reduce else 'flagged, not reduced'}",
+            f"Last signal: {value('parsed')}",
+            f"Decision: {value('decision')} · requested {value('requested')} · permitted {value('permitted')} · "
+            f"layers {value('layers')} · low lot {'yes' if last.get('low_lot') else 'no'} · {value('reason')}",
+        )
 
     def _avatar(self, cx, cy, chat_id, info, tag):
         c, size = self.canvas, int(40 * self.k)

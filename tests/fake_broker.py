@@ -115,6 +115,8 @@ class FakeBroker:
             if item is None:
                 return SimpleNamespace(retcode=10013, order=0, deal=0, comment="unknown ticket")
             item.sl, item.tp = request.get("sl", item.sl), request.get("tp", item.tp)
+            if action == self.TRADE_ACTION_MODIFY:
+                item.price_open = request.get("price", item.price_open)
         elif action == self.TRADE_ACTION_REMOVE:
             ticket = request["order"]
             self.orders.pop(ticket, None)

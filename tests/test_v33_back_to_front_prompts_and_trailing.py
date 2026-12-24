@@ -410,7 +410,9 @@ async def test_3_channel_prompts_replies_and_edits_trail_and_step_tp1_to_tp4(tmp
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_4_saved_messages_user_prompts_end_to_end_lifecycle(tmp_path):
+async def test_4_saved_messages_user_prompts_end_to_end_lifecycle(tmp_path, monkeypatch):
+    # Four market layers at one price now need the staged entry switched off.
+    monkeypatch.setattr(main, "STAGED_MARKET_ENTRY", False)
     _reset_runtime(tmp_path, "saved_prompts")
     main.executor = MT5Executor(dry_run=True)
     main.executor.connect()

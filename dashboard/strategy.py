@@ -34,6 +34,7 @@ NOT_MODELLED = (
     "Lot caps, balance-based lot sizes, broker rejections, freeze levels and the delayed 'now' timer.",
     "The copier checks prices every second; this test only sees the prices in the file.",
     "Only gold has been compared with the copier; US30 channel orders follow their own rules.",
+    "Trading Central FX messages are read by that channel's own rules in the copier, not by this test.",
     "BTCXAU profit is in gold: set the rate to your account-currency value of one XAU.",
 )
 TIMEFRAMES = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600}
@@ -370,7 +371,7 @@ def plan_signal(number: int, raw: dict, bid: float, spread: float, atr: float, s
     elif single:
         single = round(float(single), digits)
         stub = sl is None and not levels and not stop_entry and not parsed.get("is_limit_order")
-        count = 1 if stub or settings.SINGLE_PRICE_CONSOLIDATE_ORDERS else most
+        count = 1 if stub or parsed.get("collapsed") or settings.SINGLE_PRICE_CONSOLIDATE_ORDERS else most
         stop_entry = stop_entry or intent == "STOP"
         price = single if stop_entry else _front_run(single, side, final_tp, raw_tp1, pip, settings, digits)
         kind_of = "STOP" if stop_entry else intent
@@ -867,6 +868,7 @@ def replay(steps: Sequence[Step], signals: Sequence[dict], settings, costs: Cost
             parsed = parser.parse_message(raw["text"], btcxau_context=unnamed and kinds == {True}, **options)
             if parsed and parsed.get("event_type") == "NEW_SIGNAL":
                 parsed = parser.finalize_signal_sanity(parsed, live_price=step.open, log_output=False)
+            parsed = parser.collapse_narrow_zone(parsed)
             if parsed and parsed.get("event_type") == "TRADE_MANAGEMENT":
                 action = str(parsed.get("management_action") or "").replace("ACTION_", "")
                 if action not in ("FULL_CLOSE", "BREAKEVEN", "CANCEL_PENDING", "TP1_HIT_REPLY"):
