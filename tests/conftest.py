@@ -19,6 +19,7 @@ _PYTEST_RUNTIME_DIR = Path(tempfile.mkdtemp(prefix="xauusd_copier_pytest_"))
 
 def _apply_isolated_env() -> None:
     os.environ["DRY_RUN"] = "true"
+    os.environ["COPIER_OFFLINE"] = "1"
     os.environ["AUDIT_DB_PATH"] = str(_PYTEST_RUNTIME_DIR / "audit_test.db")
     os.environ["LOG_FILE_PATH"] = str(_PYTEST_RUNTIME_DIR / "copier_test.log")
     os.environ["STATE_FILE_PATH"] = str(_PYTEST_RUNTIME_DIR / "signals_state_test.json")

@@ -112,3 +112,45 @@ mtime_ms = 1798087323586
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/55636fa7-6baa-4051-a464-8d459eee0c33/2f156082-d476-4ffb-b8f2-55da3c6d3314"
 storage_version_token = "1798087332414082"
 content_type = "image/png"
+
+[[outputs]]
+id = "JWTAVPUC0xZL6SEUtMZls"
+uri = "file://docs/development/screens/trade-intelligence-positions.png"
+type = "image"
+title = "Trade Intelligence: positions"
+description = "Simulated data, Linux test run"
+logical_id = "fccb50e7-f848-4b5f-8a22-747a6dee9885"
+content_hash = "sha256:38b557c26e120e1ac512c2a88894d1c0515c3395b11cdfbde92c954aa27aafa4"
+size = 356301
+mtime_ms = 1798087677825
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/fccb50e7-f848-4b5f-8a22-747a6dee9885/119665e7-c6f5-4644-a7a7-712e9299ecb5"
+storage_version_token = "1798087690006277"
+content_type = "image/png"
+
+[[outputs]]
+id = "k-yLIPS3GCTqNiBEqJguC"
+uri = "file://docs/development/screens/trade-intelligence-protection.png"
+type = "image"
+title = "Trade Intelligence: protection"
+description = "Simulated data, Linux test run"
+logical_id = "b6caf325-8949-4d12-b34a-64632689808a"
+content_hash = "sha256:88eb2485776096d43ee82179e28246c6cbf69e6eeac48493b01e6f9d6897a3ed"
+size = 349451
+mtime_ms = 1798087677828
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/b6caf325-8949-4d12-b34a-64632689808a/311cf4f2-63fa-4fe1-8da2-4db3ec5d07e8"
+storage_version_token = "1798087690448168"
+content_type = "image/png"
+
+[[outputs]]
+id = "mrV2SIXI_jDF6sYWqxY2T"
+uri = "file://docs/development/screens/market-watch-overlays.png"
+type = "image"
+title = "Market Watch with overlays"
+description = "Simulated data, Linux test run"
+logical_id = "7e38db7f-7e98-4094-ad1b-c4e24893d54c"
+content_hash = "sha256:d5f03f5f1ae0e5cd0649aa5332ff5a4a460d11172e7325d763196f7c6abb3e96"
+size = 330292
+mtime_ms = 1798087677831
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/7e38db7f-7e98-4094-ad1b-c4e24893d54c/2d0efd5f-6901-4d0a-9e03-4da37dbd0e14"
+storage_version_token = "1798087690898722"
+content_type = "image/png"

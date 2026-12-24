@@ -355,6 +355,12 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 * Market Watch has an **Overlays** menu for original stop, MFE peak, ATR stop, accepted stop moves and open/close markers.
 * The ATR history chart only covers samples seen while the dashboard was open.
 
+### Market Intelligence
+* **Calendar:** official feeds from the Federal Reserve (FOMC dates), US BEA and UK ONS. They give names and times only: no forecasts or actual values. To add those, import a CSV from a source you are licensed to use, with columns `time_utc,currency,country,event,impact,previous,forecast,actual,source`. US Bureau of Labor Statistics releases (CPI, payrolls) are not included because its site refuses automated access.
+* **News:** headlines and short descriptions from publishers' public RSS feeds, with links to the originals. Commercial feeds (CoinDesk, CNBC, MarketWatch) are for personal use under their publishers' terms. Each source can be switched off under Alerts.
+* The impact rating is this app's own rule of thumb. Alerts are off by default, information only, and never change trading.
+* Set `COPIER_OFFLINE=1` to stop all feed downloads.
+
 ### Reliability
 * **Audit trail:** while the engine runs (dashboard or `python main.py`), signals, broker requests and answers, closed trades and the engine's own decision messages are saved in `audit.db` in the data folder. Export it from System Logs. It never delays or stops trading; if it cannot be written, trading continues.
 * **Connection watch:** losses and recoveries of Telegram and MT5 are logged and shown in a banner. Nothing is restarted or unpaused for you. MT5 market data retries after 5 s, doubling to 60 s.
