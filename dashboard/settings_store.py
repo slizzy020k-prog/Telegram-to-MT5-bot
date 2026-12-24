@@ -64,7 +64,7 @@ RISK_FIELDS: Tuple[Field, ...] = (
     Field("MANAGE_MANUAL_TRADES_ATR", "Monitor manual positions", "bool", "false"),
 )
 SYMBOL_FIELDS: Tuple[Field, ...] = (
-    Field("DEFAULT_SYMBOL", "GOLD / XAUUSD", "symbol", "XAUUSD.s"),
+    Field("DEFAULT_SYMBOL", "GOLD / XAUUSD", "symbol", "XAUUSD"),
     Field("BTC_SYMBOL", "BTC / BTCUSD / BITCOIN", "symbol", "BTCUSD"),
     Field("US30_SYMBOL", "US30 / DJ30 channel", "symbol", "DJ30.r"),
     Field("BTCXAU_SYMBOL", "BTCXAU / BTC-XAU", "symbol", "BTCXAU"),

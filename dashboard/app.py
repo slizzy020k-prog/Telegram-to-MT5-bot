@@ -512,7 +512,6 @@ class DashboardApp(ProfilesPage, ProvidersPage, StrategyPage, MarketIntelPage, I
                                                      "MT5 account from incoming signals.")
             if not self.confirm(title, body):
                 return
-            self.controller.connect_mt5()
         self.controller.start_engine()
 
     def stop_engine(self) -> None:

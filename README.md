@@ -389,7 +389,7 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 * Risk Settings has Lot cap, Positions and Policy views fed by the running engine (`engine_telemetry.json`).
 
 ### Connecting to MT5
-* The engine and the market monitor connect one at a time, each attempt limited to `MT5_INIT_TIMEOUT_MS` (default 10000). If MT5 is not open or logged in, the screen shows an error instead of waiting.
+* The engine and the market monitor connect one at a time, each attempt limited to `MT5_INIT_TIMEOUT_MS` (default 5000). On Start, only the engine connects; prices follow once it has. If MT5 is not open or logged in, the screen shows an error instead of waiting.
 
 ### Lot cap
 * With the high-risk cap on, open and pending lots together stay inside the cap, on every order path, US30 included (its own ten-times pool; its buy and sell stops count once). Set `LOT_CAP_INCLUDE_PENDING=false` for the earlier open-positions-only rule.

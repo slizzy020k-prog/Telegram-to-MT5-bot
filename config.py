@@ -374,8 +374,8 @@ DAILY_PNL_CACHE_TTL_SECONDS: float = _env_float(
 # Unique magic number tagging bot trades
 MAGIC_NUMBER: int = _env_int("MAGIC_NUMBER", 777001, min_val=1)
 
-# Default symbol used for all signals (PU Prime exact Gold symbol: XAUUSD.s)
-DEFAULT_SYMBOL: str = (os.getenv("DEFAULT_SYMBOL") or "XAUUSD.s").strip() or "XAUUSD.s"
+# Default symbol used for all signals. A broker suffix (XAUUSD.r, XAUUSD.s, ...) is found automatically.
+DEFAULT_SYMBOL: str = (os.getenv("DEFAULT_SYMBOL") or "XAUUSD").strip() or "XAUUSD"
 BTC_SYMBOL: str = (os.getenv("BTC_SYMBOL") or "BTCUSD").strip() or "BTCUSD"
 
 # Legacy single-price lot setting (retained for backward compatibility)

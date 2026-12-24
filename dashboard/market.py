@@ -19,6 +19,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
 import mt5_link
+from instruments import may_auto_select
 from dashboard.providers import us30_trades
 from typing import Any, Callable, Deque, Dict, List, NamedTuple, Optional, Tuple
 
@@ -45,12 +46,12 @@ class Instrument:
 
 
 INSTRUMENTS: Tuple[Instrument, ...] = (
-    Instrument("DJ30", "Dow Jones", "US30_SYMBOL", ("DJ30", "US30", "DJI30", "WS30", "US30Cash", "DJ30Cash")),
-    Instrument("BTCUSD", "Bitcoin / USD", "BTC_SYMBOL", ("BTCUSD", "XBTUSD")),
-    Instrument("BTCXAU", "Bitcoin / Gold", "BTCXAU_SYMBOL", ("BTCXAU", "XBTXAU")),
-    Instrument("XAUUSD", "Gold / USD", "DEFAULT_SYMBOL", ("XAUUSD", "GOLD")),
+    Instrument("DJ30", "Dow Jones", "US30_SYMBOL", ("DJ30.r", "DJ30ft.r", "DJ30.s", "DJ30", "US30", "US30.r", "US30.s", "DJI30", "WS30", "US30Cash", "DJ30Cash")),
+    Instrument("BTCUSD", "Bitcoin / USD", "BTC_SYMBOL", ("BTCUSD", "BTCUSD.r", "BTCUSD.s", "XBTUSD")),
+    Instrument("BTCXAU", "Bitcoin / Gold", "BTCXAU_SYMBOL", ("BTCXAU", "BTCXAU.r", "XBTXAU")),
+    Instrument("XAUUSD", "Gold / USD", "DEFAULT_SYMBOL", ("XAUUSD", "XAUUSD.r", "XAUUSD.s", "XAUUSD247", "GOLD")),
 )
-_SUFFIXES = (".s", ".m", ".pro", ".ecn", ".raw", ".c", "_i", "m", "c", ".cash", "+")
+_SUFFIXES = (".r", ".s", ".m", ".pro", ".ecn", ".raw", ".c", "_i", "m", "c", ".cash", "+")
 
 
 class Candle(NamedTuple):
@@ -307,10 +308,11 @@ class Mt5Source:
         names = [n for n in dict.fromkeys((configured, *instrument.aliases)) if n]
         found = ""
         for candidate in [configured] if configured else []:
-            if self._call("symbol_info", candidate) is not None:
+            if may_auto_select(self._call("symbol_info", candidate)):
                 found = candidate
         if not found:
-            available = {str(s.name).lower(): str(s.name) for s in (self._call("symbols_get") or ())}
+            available = {str(s.name).lower(): str(s.name) for s in (self._call("symbols_get") or ())
+                         if may_auto_select(s)}
             for name in names:
                 for suffix in ("", *_SUFFIXES):
                     match = available.get((name + suffix).lower())

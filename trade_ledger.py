@@ -588,7 +588,7 @@ def build_trade_record(
         "signal_key": str(signal_key),
         "chat_id": signal_data.get("chat_id"),
         "message_id": raw_mid,
-        "symbol": signal_data.get("symbol", getattr(_config, "DEFAULT_SYMBOL", "XAUUSD.s")),
+        "symbol": signal_data.get("symbol", getattr(_config, "DEFAULT_SYMBOL", "XAUUSD")),
         "direction": direction,
         "entry_type": _infer_entry_type(signal_data),
         "total_lots": total_lots,

@@ -19,6 +19,8 @@ import mt5_link
 
 import config as _config
 from instruments import (
+    may_auto_select,
+    symbol_variants,
     BTCXAU_PIP,
     btcxau_trading_enabled,
     fit_layers,
@@ -646,6 +648,9 @@ class MT5Executor:
     def __init__(self, dry_run: bool = False):
         self.dry_run = dry_run
         self.keep_terminal_open = False
+        # Set by the dashboard for a live start: the first connect must not switch the terminal's account.
+        self.require_current_account = False
+        self.account_refusal = ""
         self._connected = False
         self._mt5_lock = threading.RLock()
         # One order placement at a time, so two signals cannot both pass the lot cap.
@@ -775,6 +780,13 @@ class MT5Executor:
                         f"on {cur_srv or 'N/A'} "
                         f"(Balance: {_num(getattr(cur_acc, 'balance', 0.0))} {getattr(cur_acc, 'currency', '')})"
                     )
+                elif self.require_current_account and cur_login and cur_login != login_int:
+                    self.account_refusal = ("The MT5 terminal is logged in to a different account from the one "
+                                            "configured. Nothing was switched; no orders can be placed.")
+                    logger.error(self.account_refusal)
+                    if not self.keep_terminal_open:
+                        mt5.shutdown()
+                    return False
                 else:
                     login_kwargs: Dict[str, Any] = {"login": login_int}
                     if srv_target:
@@ -817,6 +829,7 @@ class MT5Executor:
                     logger.info(f"Connected to MT5 terminal: {term_info}")
 
             self._connected = True
+            self.require_current_account, self.account_refusal = False, ""
             self._atr_cache.clear()
             self._server_offset_cache_ts = 0.0
             self._last_preflight_ctx = None
@@ -917,21 +930,14 @@ class MT5Executor:
             if symbol in self._symbol_cache:
                 return self._symbol_cache[symbol]
 
+            suffixed = [f"{symbol}{x}" for x in (".r", ".s", ".m", ".pro", ".ecn", "_i", "m", ".raw", ".c")]
             resolved = symbol
-            if mt5.symbol_info(symbol) is not None:
-                resolved = symbol
-            else:
-                for suffix in [".s", ".m", ".pro", ".ecn", "_i", "m", ".raw", ".c"]:
-                    candidate = f"{symbol}{suffix}"
-                    if mt5.symbol_info(candidate) is not None:
-                        resolved = candidate
-                        break
-                else:
-                    if symbol.upper() in ("GOLD", "XAUUSD"):
-                        for cand in ["XAUUSD.s", "XAUUSD.m", "XAUUSD", "GOLD", "GOLD.s", "GOLD.m"]:
-                            if mt5.symbol_info(cand) is not None:
-                                resolved = cand
-                                break
+            for candidate in dict.fromkeys((symbol, *symbol_variants(symbol), *suffixed)):
+                if candidate.lower().endswith(".crp"):
+                    continue
+                if may_auto_select(mt5.symbol_info(candidate)):
+                    resolved = candidate
+                    break
 
             self._symbol_cache[symbol] = resolved
             return resolved

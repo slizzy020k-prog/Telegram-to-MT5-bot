@@ -2,7 +2,9 @@
 
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -68,7 +70,7 @@ def test_engine_and_monitor_initialize_one_at_a_time_without_the_trading_lock(mo
     for thread in threads:
         thread.join(3)
     assert fake.most == 1 and len(fake.calls) == 2
-    assert all(c["timeout"] == 10_000 for c in fake.calls)
+    assert all(c["timeout"] == 5_000 for c in fake.calls)
 
 
 def test_failure_gives_a_clear_message(monkeypatch):
@@ -141,3 +143,72 @@ async def test_channel_names_are_looked_up_together_without_delaying_the_snapsho
     assert time.monotonic() - began < 0.05 and not backend._names
     await backend._name_task
     assert time.monotonic() - began < 0.5 and backend._names["-1002"] == "Channel -1002"
+
+
+def test_a_module_without_a_time_limit_argument_still_connects():
+    class Old:
+        def initialize(self, **kwargs):
+            if "timeout" in kwargs:
+                raise TypeError("unexpected keyword argument 'timeout'")
+            return True
+
+    assert mt5_link.initialize(Old(), "") == (True, "")
+
+
+def test_live_start_button_leaves_initialize_to_the_engine(tmp_path):
+    from dashboard import models as m
+    from dashboard.app import DashboardApp
+
+    asked, started = [], []
+    controller = CopierController(SettingsStore(tmp_path), simulation=False, refresh_seconds=0.02)
+    status = {"mt5": "MT5 CONNECTING", "engine": m.STARTING}
+
+    class Engine:
+        alive = False
+
+        def start(self):
+            started.append(True)
+
+        def snapshot(self):
+            return m.replace_detail(controller._sim.snapshot(), "") if not started else \
+                replace(controller._sim.snapshot(), **status)
+
+    controller._live = controller._backend = Engine()
+    controller.market.connect = lambda: asked.append(True)
+    controller.store.is_dry_run = lambda: False
+    try:
+        app = SimpleNamespace(controller=controller, confirm=lambda *a: True)
+        DashboardApp.toggle_engine(app)
+        assert wait_for(lambda: started)
+        time.sleep(0.15)
+        assert not asked, "the price monitor connected while the engine was still connecting"
+        status.update(mt5="MT5 CONNECTED", engine=m.RUNNING)
+        assert wait_for(lambda: asked)
+        time.sleep(0.1)
+        assert len(asked) == 1
+    finally:
+        controller.shutdown()
+
+
+def account_rig(monkeypatch, login):
+    fake = MagicMock()
+    fake.initialize.return_value = True
+    fake.account_info.return_value = SimpleNamespace(login=login, server="S", balance=1.0, currency="GBP")
+    fake.login.return_value = True
+    monkeypatch.setattr(mt5_executor, "mt5", fake)
+    monkeypatch.setattr(mt5_executor, "_cfg", lambda name, default=None: "111" if name == "MT5_LOGIN" else "")
+    ex = mt5_executor.MT5Executor(dry_run=False)
+    ex.require_current_account = True
+    return fake, ex
+
+
+def test_dashboard_start_never_switches_the_terminal_account(monkeypatch):
+    fake, ex = account_rig(monkeypatch, 222)
+    assert not ex.connect() and not ex.connect()  # later retries stay refused
+    fake.login.assert_not_called()
+    assert "different account" in ex.account_refusal and not ex._connected
+
+
+def test_dashboard_start_with_the_configured_account_connects(monkeypatch):
+    _, ex = account_rig(monkeypatch, 111)
+    assert ex.connect() and not ex.require_current_account
