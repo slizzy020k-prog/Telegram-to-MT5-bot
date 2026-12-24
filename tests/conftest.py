@@ -26,6 +26,8 @@ def _apply_isolated_env() -> None:
     os.environ["TRADES_LEDGER_PATH"] = str(_PYTEST_RUNTIME_DIR / "trades_ledger_test.jsonl")
     os.environ["LOCK_FILE_PATH"] = str(_PYTEST_RUNTIME_DIR / "copier_test.lock")
     os.environ["PREVENT_SYSTEM_SLEEP"] = "false"
+    # Older tests exercise provider breakeven commands, which now ship switched off.
+    os.environ["CHANNEL_BREAKEVEN_ENABLED"] = "true"
     os.environ["CONSOLE_TITLE_UPDATES"] = "false"
     os.environ.setdefault("LIMIT_ENTRY_FRONT_RUN_OFFSET", "0.0")
     # Hermeticity: neutralize the live opt-in T3-upgrade protection knobs so the
@@ -203,3 +205,16 @@ def shipped_config():
             else:
                 os.environ[k] = v
         importlib.reload(cfg)
+
+
+@pytest.fixture(autouse=True)
+def _fake_brokers_have_margin(request, monkeypatch):
+    """Older tests fake MT5 without a margin calculator. Tests marked `real_margin` use the real check."""
+    if request.node.get_closest_marker("real_margin") is None:
+        from mt5_executor import MT5Executor
+
+        monkeypatch.setattr(MT5Executor, "_margin_shortfall", lambda self, req: None)
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_margin: run the real pre-order margin check")

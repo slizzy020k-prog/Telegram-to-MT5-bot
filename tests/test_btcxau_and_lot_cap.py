@@ -51,7 +51,7 @@ def test_btcxau_signals_keep_five_decimals(enabled):
 
 
 @pytest.mark.parametrize("text", ["BTCXAU BUY NOW\nSL 3600\nTP1 3700", "BTCXAU BUY NOW\nSL 0.50000\nTP1 13.02000",
-                                  "BTCXAU BUY NOW\nTP1 130.5"])
+                                  "BTCXAU BUY NOW\nTP1 1000.5"])
 def test_btcxau_prices_outside_the_accepted_range_are_refused(enabled, text):
     assert parser.parse_message(text, log_output=False) is None
 
@@ -302,3 +302,16 @@ def test_live_management_engine_moves_every_layer_to_entry_at_40_pips(monkeypatc
     assert all(value > entry for value in high)
     ex.evaluate_dynamic_atr_engine(signal, tick(60))
     assert [x["sl"] for x in layers.values()] == high  # a retracement never loosens a stop
+
+
+@pytest.mark.parametrize("base", [1.5, 13.0, 99.99, 100.5, 640.0, 999.0])
+def test_btcxau_accepts_its_whole_range_with_five_decimals(enabled, base):
+    top, low, sl, tp = base + 0.00033, base, base - 0.00150, base + 0.00733
+    action = parser.parse_message(f"BTCXAU BUY {top:.5f}-{low:.5f}\nSL {sl:.5f}\nTP1 {tp:.5f}")
+    checked = parser.finalize_signal_sanity(
+        parser.parse_message(action["raw_text"], validate_sanity=False), live_price=top)
+    for result in (action, checked):
+        assert result["zone_tiers"]["L1"] == pytest.approx(top, abs=1e-6)
+        assert result["zone_tiers"]["L2"] == pytest.approx(top - 0.00011, abs=1e-6)
+        assert result["tp_levels"]["TP1"] == pytest.approx(tp, abs=1e-6)
+    assert parser.parse_message("BTCXAU BUY NOW\nTP1 1000.00000") is None

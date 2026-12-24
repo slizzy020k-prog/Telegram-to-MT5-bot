@@ -1,6 +1,7 @@
 import logging
 import math
 import re
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from instruments import (
@@ -313,6 +314,9 @@ _FP_TYPO_LINE_PATTERN = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+# Highest price the pipeline accepts. Raised only while a scaled BTCXAU message is being parsed.
+_CEILING: ContextVar[float] = ContextVar("price_ceiling", default=100_000.0)
+
 # Stop Loss patterns (explicit SL/Stoploss + standalone Stop excluding "Buy stop <price>")
 _EXPLICIT_SL_PATTERN = re.compile(
     r"\b(?:sl|stop\s*loss|stoploss)\s*(?:[:=@\-]|->|\b(?:to|at|is)\b)?\s*(\d{2,6}(?:\.\d+)?)\b(?!\s*pips?\b)",
@@ -353,6 +357,8 @@ def compute_zone_4tiers(
       - BUY  (top -> bottom): L1=top, L2=top-1/3, L3=top-2/3, L4=bottom
       - SELL (bottom -> top): L1=bottom, L2=bottom+1/3, L3=bottom+2/3, L4=top
     """
+    if max(abs(float(top)), abs(float(bottom))) < BTCXAU_MAX:
+        digits = max(digits, 5)  # BTCXAU-sized prices
     hi = round(max(float(top), float(bottom)), digits)
     lo = round(min(float(top), float(bottom)), digits)
     span = hi - lo
@@ -1186,8 +1192,8 @@ class ZoneInfo:
     """Helper representing an entry zone with legacy (top/mid/bottom) and v3.0 4-tier (L1..L4) access."""
 
     def __init__(self, top: float, mid: float, bottom: float, direction: str = "BUY"):
-        hi = round(max(float(top), float(bottom)), 2)
-        lo = round(min(float(top), float(bottom)), 2)
+        hi = round_price(max(float(top), float(bottom)))
+        lo = round_price(min(float(top), float(bottom)))
         self.top = hi
         self.mid = round_price(mid)
         self.bottom = lo
@@ -1320,7 +1326,7 @@ def _has_real_trade_structure(text: str) -> bool:
     """
     for m in TP_PATTERN.finditer(text):
         try:
-            if 500.0 <= float(m.group(3)) < 100000.0:
+            if 500.0 <= float(m.group(3)) < _CEILING.get():
                 return True
         except (TypeError, ValueError):
             pass
@@ -1328,7 +1334,7 @@ def _has_real_trade_structure(text: str) -> bool:
     sl_m = _EXPLICIT_SL_PATTERN.search(text)
     if sl_m:
         try:
-            if 500.0 <= float(sl_m.group(1)) < 100000.0:
+            if 500.0 <= float(sl_m.group(1)) < _CEILING.get():
                 return True
         except (TypeError, ValueError):
             pass
@@ -1346,7 +1352,7 @@ def _has_real_trade_structure(text: str) -> bool:
             re.IGNORECASE,
         ):
             try:
-                if 500.0 <= float(pm.group(1)) < 100000.0:
+                if 500.0 <= float(pm.group(1)) < _CEILING.get():
                     return True
             except (TypeError, ValueError):
                 pass
@@ -1592,7 +1598,7 @@ def gate_3_classify_trade_management(
                 lower,
             ):
                 cand_p = round(float(pm.group(1)), 2)
-                if 500.0 <= cand_p < 100000.0 and cand_p not in tp_prices_set:
+                if 500.0 <= cand_p < _CEILING.get() and cand_p not in tp_prices_set:
                     trail_price = cand_p
                     break
 
@@ -1695,7 +1701,7 @@ def _has_fp_context_anchor(text: str) -> bool:
         return True
     for m in _EXPLICIT_SL_PATTERN.finditer(text):
         try:
-            if 500.0 <= float(m.group(1)) < 100000.0:
+            if 500.0 <= float(m.group(1)) < _CEILING.get():
                 return True
         except (TypeError, ValueError):
             pass
@@ -1737,7 +1743,7 @@ def _extract_tp_block_prices(text: str) -> List[float]:
             m = _BARE_PRICE_LINE_RE.match(stripped)
             if m:
                 val = round(float(m.group(1)), 2)
-                if 500.0 <= val < 100000.0 and val not in prices:
+                if 500.0 <= val < _CEILING.get() and val not in prices:
                     prices.append(val)
             else:
                 in_tp_block = False
@@ -1971,7 +1977,7 @@ def _extract_zone_and_single_entry(
     for zm in ZONE_PATTERN.finditer(zone_search_text):
         r1, r2 = zm.group(1), zm.group(2)
         p1, p2 = float(r1), float(r2)
-        if 500.0 <= p1 < 100000.0 and 500.0 <= p2 < 100000.0 and abs(p1 - p2) <= 250.0:
+        if 500.0 <= p1 < _CEILING.get() and 500.0 <= p2 < _CEILING.get() and abs(p1 - p2) <= 250.0:
             top_price = round(max(p1, p2), 2)
             bottom_price = round(min(p1, p2), 2)
             mid_price = round((top_price + bottom_price) / 2.0, 2)
@@ -2004,7 +2010,7 @@ def _extract_zone_and_single_entry(
             re.IGNORECASE,
         ):
             val = round(float(num_m.group(1)), 2)
-            if 500.0 <= val < 100000.0 and val not in distinct_levels:
+            if 500.0 <= val < _CEILING.get() and val not in distinct_levels:
                 distinct_levels.append(val)
         if len(distinct_levels) >= 2 and (max(distinct_levels) - min(distinct_levels)) <= 100.0:
             top_price = max(distinct_levels)
@@ -2018,7 +2024,7 @@ def _extract_zone_and_single_entry(
         single_match = SINGLE_PRICE_PATTERN.search(zone_search_text)
         if single_match:
             price = float(single_match.group(1))
-            if 500.0 <= price < 100000.0:
+            if 500.0 <= price < _CEILING.get():
                 single_price = round(price, 2)
                 is_zone = False
         if single_price is None and len(distinct_levels) == 1 and (raw_sl is not None or raw_tp1 is not None):
@@ -2063,7 +2069,7 @@ def _infer_geometric_signal(text: str, is_reply: bool = False) -> Optional[str]:
             return None
 
     raw_sl = _extract_sl(text)
-    explicit_tps = [v for v in extract_tps(text) if 500.0 <= v < 100000.0]
+    explicit_tps = [v for v in extract_tps(text) if 500.0 <= v < _CEILING.get()]
     if raw_sl is None or not explicit_tps:
         return None
     raw_tp1 = float(explicit_tps[0])
@@ -2160,7 +2166,7 @@ def gate_4_extract_signal(
 
     # 4. Pre-extract TP & SL so stub vs complete-signal validation knows whether targets exist
     labeled_tps, unlabeled_tps = extract_labeled_tps(text)
-    explicit_tps = [v for v in extract_tps(text, direction=direction) if 500.0 <= v < 100000.0]
+    explicit_tps = [v for v in extract_tps(text, direction=direction) if 500.0 <= v < _CEILING.get()]
 
     # Monotonic TP typo sanitization
     all_monotonic_dropped: List[float] = []
@@ -2202,10 +2208,10 @@ def gate_4_extract_signal(
         labeled_tps = sanitized_labeled
 
     raw_sl = _extract_sl(text)
-    has_valid_targets = bool(explicit_tps) or (raw_sl is not None and 500.0 <= raw_sl < 100000.0)
+    has_valid_targets = bool(explicit_tps) or (raw_sl is not None and 500.0 <= raw_sl < _CEILING.get())
 
     # Guard: Reject conversational / past-tense chatter when no complete SL+TP target set is present
-    if not (bool(explicit_tps) and raw_sl is not None and 500.0 <= raw_sl < 100000.0):
+    if not (bool(explicit_tps) and raw_sl is not None and 500.0 <= raw_sl < _CEILING.get()):
         if _PROSE_CHATTER_PATTERN.search(text):
             logger.info(f"[PARSER IGNORED] Conversational chatter phrase detected | text={text!r}")
             return None
@@ -2331,7 +2337,7 @@ def _is_valid_tp_vs_ref(
         return False
     if not math.isfinite(fv):
         return False
-    if fv < 500.0 or fv >= 100000.0:
+    if fv < 500.0 or fv >= _CEILING.get():
         return False
     if tp_ref is None:
         return fv >= 1000.0
@@ -2611,10 +2617,10 @@ def finalize_signal_sanity(
     log_output: bool = True,
 ) -> SignalAction:
     """Run Gate 5 price sanity validation on an extracted NEW_SIGNAL and emit Pipeline Output log once."""
-    validated_action = gate_5_validate_price_sanity(
-        signal_action,
-        live_price=live_price,
-    )
+    if is_btcxau(signal_action.get("symbol")):
+        validated_action = _validate_btcxau(signal_action, live_price)
+    else:
+        validated_action = gate_5_validate_price_sanity(signal_action, live_price=live_price)
     if log_output:
         logger.info(
             f"Pipeline Output: {validated_action['event_type']} | {validated_action['direction']} "
@@ -2710,6 +2716,34 @@ def _unscale(value: Any) -> Any:
     return value
 
 
+def _scale(value: Any) -> Any:
+    """Inverse of `_unscale` for a parsed action: its floats from BTCXAU_MIN upwards are prices."""
+    if isinstance(value, float):
+        return round(value * SCALE, 2) if BTCXAU_MIN <= value < BTCXAU_MAX else value
+    if isinstance(value, dict):
+        return type(value)({k: _scale(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return type(value)(_scale(v) for v in value)
+    return value
+
+
+def _validate_btcxau(action: "SignalAction", live_price: Optional[float]) -> "SignalAction":
+    """Gate 5 on the same scaled prices the rest of the pipeline used, so none lose precision."""
+    scaled = SignalAction(_scale(dict(action)))
+    scaled["symbol"] = "XAUUSD"
+    live = live_price * SCALE if live_price and live_price < BTCXAU_MAX else None
+    token = _CEILING.set(BTCXAU_MAX * SCALE)
+    try:
+        validated = gate_5_validate_price_sanity(scaled, live_price=live)
+    finally:
+        _CEILING.reset(token)
+    result = SignalAction(_unscale(dict(validated)))
+    result["symbol"] = action.get("symbol")
+    if "raw_text" in action:
+        result["raw_text"] = action["raw_text"]
+    return result
+
+
 def _scaled_btcxau_text(text: str) -> Optional[str]:
     """The message as the gold pipeline can read it, or None when a price is out of range."""
     prices = [float(m.group(1)) for m in _BTCXAU_PRICE_RE.finditer(text)]
@@ -2730,11 +2764,12 @@ def parse_message(
     live_price: Optional[float] = None,
     validate_sanity: bool = True,
     log_output: bool = True,
+    btcxau_context: bool = False,
 ) -> Optional[SignalAction]:
     """Parse one message. BTCXAU runs through the same pipeline with its prices scaled up and back."""
     options = dict(message_id=message_id, is_edit=is_edit, is_reply=is_reply, reply_to_msg_id=reply_to_msg_id,
                    is_forward=is_forward, validate_sanity=validate_sanity, log_output=log_output)
-    if not text or not mentions_btcxau(text):
+    if not text or not (btcxau_context or mentions_btcxau(text)):
         return _parse_message(text, live_price=live_price, **options)
     if not btcxau_trading_enabled():
         logger.info("[PARSER IGNORED] BTCXAU message: BTCXAU_TRADING_ENABLED is false")
@@ -2744,8 +2779,12 @@ def parse_message(
         logger.info(f"[PARSER IGNORED] BTCXAU price outside {BTCXAU_MIN}-{BTCXAU_MAX} | text={text!r}")
         return None
     # A live price of 500 or more belongs to another instrument and must not be compared.
-    live = live_price * SCALE if live_price and live_price < 500.0 else None
-    action = _parse_message(scaled, live_price=live, **{**options, "log_output": False})
+    live = live_price * SCALE if live_price and live_price < BTCXAU_MAX else None
+    token = _CEILING.set(BTCXAU_MAX * SCALE)
+    try:
+        action = _parse_message(scaled, live_price=live, **{**options, "log_output": False})
+    finally:
+        _CEILING.reset(token)
     if action is None:
         return None
     result = SignalAction(_unscale(dict(action)))

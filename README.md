@@ -78,7 +78,7 @@ After `executor.connect()` at boot — and again when the MT5 connection recover
 On any hard failure the bot sets **`TRADING_HALTED`**: no orders can be placed, each problem is logged and alerted to Saved Messages, and **Telegram monitoring stays online**. In live mode `MT5_LOGIN` must be configured (unverified identity is a hard fail). `DRY_RUN=true` bypasses the preflight. The preflight never logs in, switches accounts, or sends orders; per-order preflight checks remain as defense-in-depth.
 
 ### 7. Instant Channel Commands, Edits & Deleted Messages
-- **Fast Breakeven (Per-Channel Only):** A provider `"BE"` / `"Go breakeven!"` moves **all 4 layers of that channel's trade only** to breakeven (`+$0.50`, with instant `0.0p` fallback and `0.5s` auto-retry when a layer is slightly underwater or inside the broker stops level). Other channels are never touched.
+- **Fast Breakeven (Per-Channel Only):** *Off unless `CHANNEL_BREAKEVEN_ENABLED=true`; by default channel breakeven messages are ignored.* When on, a provider `"BE"` / `"Go breakeven!"` moves **all 4 layers of that channel's trade only** to breakeven (`+$0.50`, with instant `0.0p` fallback and `0.5s` auto-retry when a layer is slightly underwater or inside the broker stops level). Other channels are never touched.
 - **Late Edits Work Anytime:** Edits update `SL`, `TP1–TP5` and zone layers automatically (untracked-message age guard `MAX_NEW_EDIT_AGE_SECONDS = 3600`; edit-event freshness `180s` so emoji reactions on old posts never fire trades).
 - **Deleted Signal = Instant Exit:** Deleting a signal message closes its open positions and cancels its pending orders immediately (0ms push + `1.5s` fast sweep), for that signal only.
 - **Reconnect Catch-Up:** On startup/reconnect the bot replays up to `25` missed messages from a `30`-minute window with stale-market guards (market entries older than `60s` or `> 15` pips of slippage are skipped).
@@ -380,8 +380,12 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 
 ### BTCXAU
 * Off by default: every BTCXAU message is ignored until `.env` has `BTCXAU_TRADING_ENABLED=true`. Verify on a demo account first.
-* Accepts `BTCXAU`, `BTC/XAU`, `BTC XAU` and your `BTCXAU_SYMBOL`. Pip 0.0001, five decimals, prices from 1 to below 100.
-* A follow-up message must name BTCXAU; one with only a small price is ignored.
+* Accepts `BTCXAU`, `BTC/XAU`, `BTC XAU` and your `BTCXAU_SYMBOL`. Pip 0.0001, five decimals, prices `1 <= price < 1000`.
+* A message without the name is applied to BTCXAU when it replies to or edits a BTCXAU signal, or when only BTCXAU trades are open in that channel. If BTCXAU and something else are both open, the command is not applied and you are told.
+
+### Margin and telemetry
+* Before any new market or pending order the copier asks MT5 for the required margin (`order_calc_margin`) and adds the margin of pending orders. If it does not fit free margin, or MT5 cannot say, the order is rejected. Volume is never changed to make it fit.
+* Risk Settings has Lot cap, Positions and Policy views fed by the running engine (`engine_telemetry.json`).
 
 ### Lot cap
 * With the high-risk cap on, open and pending lots together stay inside the cap, on every order path, US30 included (its own ten-times pool; its buy and sell stops count once). Set `LOT_CAP_INCLUDE_PENDING=false` for the earlier open-positions-only rule.

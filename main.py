@@ -15,8 +15,10 @@ from typing import Optional, Dict, Any, List, Tuple, Callable, Sequence
 from telethon import TelegramClient, events
 
 import config
+import engine_telemetry
 from price_report import build_price_report
-from instruments import BTCXAU_PIP, is_btcxau, round_price
+from instruments import (BTCXAU_PIP, could_be_btcxau_follow_up, has_small_decimal_price, is_btcxau, price_text,
+                         round_price)
 from config import (
     BASE_DIR,
     TELEGRAM_API_ID,
@@ -951,7 +953,7 @@ async def _emit_dynamic_atr_alerts(
         for _t, _lk, _new_sl, _tdist, _tatr in (dt_res.get("updated_tickets") or []):
             logger.info(
                 f"[DYNAMIC ATR TRAIL] Msg {msg_id} {_lk} (#{_t}): SL -> {_new_sl} "
-                f"({tf_log} ATR=${float(_tatr or 0.0):.2f}, dist=${float(_tdist or 0.0):.2f}{prog_info})"
+                f"({tf_log} ATR=${price_text(_tatr)}, dist=${price_text(_tdist)}{prog_info})"
             )
 
     ev_list = list(events or [])
@@ -967,24 +969,24 @@ async def _emit_dynamic_atr_alerts(
             await notify_saved_messages(
                 f"🛡️ **Dynamic ATR BE Lock Applied [ID: {msg_id}]**\n"
                 f"• Symbol: `{symbol}` ({direction}) | `{lbl}` (`{role}`) [Ticket #{tk}]\n"
-                f"• Entry: `{ev.get('entry_price')}` (`+${float(ev.get('mfe_dollars') or 0.0):.2f}/oz`, ATR=`${atr_v:.2f}`) ➔ SL Locked: `{ev.get('sl')}`"
+                f"• Entry: `{ev.get('entry_price')}` (`+${price_text(ev.get("mfe_dollars"))}/oz`, ATR=`${price_text(atr_v)}`) ➔ SL Locked: `{ev.get('sl')}`"
                 f"{swept_note}"
             )
         elif ev_type == "TP_LIFT":
             await notify_saved_messages(
                 f"📈 **Dynamic Trailing TP Lift -> {ev.get('new_tp_stage', 'TP2')} [ID: {msg_id}]**\n"
                 f"• Symbol: `{symbol}` ({direction}) | `{lbl}` (`{role}`) [Ticket #{tk}]\n"
-                f"• TP Lifted: `{ev.get('old_tp')}` ➔ `{ev.get('new_tp')}` (ATR=`${atr_v:.2f}`)"
+                f"• TP Lifted: `{ev.get('old_tp')}` ➔ `{ev.get('new_tp')}` (ATR=`${price_text(atr_v)}`)"
             )
         elif ev_type == "MILESTONE_CLEARED":
             await notify_saved_messages(
                 f"🎯 **Dynamic ATR Milestone Cleared: {ev.get('milestone', 'TP')} [ID: {msg_id}]**\n"
-                f"• Symbol: `{symbol}` ({direction}) | Floor SL: `{ev.get('sl_floor')}` | ATR: `${atr_v:.2f}`"
+                f"• Symbol: `{symbol}` ({direction}) | Floor SL: `{ev.get('sl_floor')}` | ATR: `${price_text(atr_v)}`"
             )
         elif ev_type == "ATR_TRAIL_ARMED":
             await notify_saved_messages(
                 f"🎯 **Dynamic ATR Trailing Stop Armed [ID: {msg_id}]**\n"
-                f"• `{direction}` `{symbol}` | `{ev.get('timeframe', 'M5')}` ATR=`${atr_v:.2f}` | "
+                f"• `{direction}` `{symbol}` | `{ev.get('timeframe', 'M5')}` ATR=`${price_text(atr_v)}` | "
                 f"Trail=`${float(ev.get('trail_dist') or 0.0):.2f}` | SL=`{ev.get('sl')}`"
             )
 
@@ -997,7 +999,7 @@ async def _emit_dynamic_atr_alerts(
             swept_note = f"\n• Swept Pending Orders: `{swept}`" if swept else ""
             await notify_saved_messages(
                 f"🛡️ **Dynamic ATR BE Lock Applied [ID: {msg_id}]**\n"
-                f"• Symbol: `{symbol}` ({direction}) | `{lbl}` [Ticket #{tk}] ➔ SL Locked: `{be_sl}` (ATR=`${atr_fb:.2f}`)"
+                f"• Symbol: `{symbol}` ({direction}) | `{lbl}` [Ticket #{tk}] ➔ SL Locked: `{be_sl}` (ATR=`${price_text(atr_fb)}`)"
                 f"{swept_note}"
             )
         if swept and not be_locks:
@@ -1010,19 +1012,19 @@ async def _emit_dynamic_atr_alerts(
             await notify_saved_messages(
                 f"📈 **Dynamic Trailing TP Lift -> {stage_name} [ID: {msg_id}]**\n"
                 f"• Symbol: `{symbol}` ({direction}) | `{lbl}` [Ticket #{tk}]\n"
-                f"• TP Lifted: `{old_tp}` ➔ `{new_tp}` (ATR=`${atr_fb:.2f}`)"
+                f"• TP Lifted: `{old_tp}` ➔ `{new_tp}` (ATR=`${price_text(atr_fb)}`)"
             )
         for ms in (dt_res.get("newly_cleared") or []):
             await notify_saved_messages(
                 f"🎯 **Dynamic ATR Milestone Cleared: {ms} [ID: {msg_id}]**\n"
-                f"• Symbol: `{symbol}` ({direction}) | Floor SL: `{sig.get('fsm_floor') or sig.get('broker_sl')}` | ATR: `${atr_fb:.2f}`"
+                f"• Symbol: `{symbol}` ({direction}) | Floor SL: `{sig.get('fsm_floor') or sig.get('broker_sl')}` | ATR: `${price_text(atr_fb)}`"
             )
         if dt_res.get("newly_armed"):
             _meta = sig.get("dynamic_atr_trail") or {}
             await notify_saved_messages(
                 f"🎯 **Dynamic ATR Trailing Stop Armed [ID: {msg_id}]**\n"
                 f"• `{direction}` `{symbol}` | `{dt_res.get('timeframe', _meta.get('timeframe', 'M5'))}` "
-                f"ATR=`${atr_fb or float(_meta.get('atr') or 0.0):.2f}` | "
+                f"ATR=`${price_text(atr_fb or _meta.get("atr"))}` | "
                 f"Trail=`${float(_meta.get('trail_dist') or 0.0):.2f}`"
             )
 
@@ -3551,7 +3553,8 @@ async def run_reconnect_catchup(reason: str = "startup") -> Dict[str, int]:
                 )
                 is_forward = getattr(msg, "forward", None) is not None
                 live_price = getattr(tick, "bid", None) if tick else None
-                parsed = parse_message(
+                parsed, btcxau_link = _parse_channel_message(
+                    chat_id,
                     raw_text,
                     message_id=msg_id,
                     is_reply=reply_to_id is not None,
@@ -5231,6 +5234,7 @@ async def tp1_proximity_watcher_task() -> None:
             if mt5_connected:
                 await _process_manual_positions_atr_tick()
                 await _process_us30_oco_tick()
+            await _mt5_call(engine_telemetry.publish, executor, config)
 
         except asyncio.CancelledError:
             break
@@ -5435,6 +5439,9 @@ async def _handle_trade_management_action(
 ) -> None:
     """Apply a Gate 3 TRADE_MANAGEMENT action safely on target_signal."""
     action = parsed.management_action
+    if action in ("ACTION_BREAKEVEN", "BREAKEVEN") and not getattr(config, "CHANNEL_BREAKEVEN_ENABLED", False):
+        logger.info(f"Ignoring channel breakeven command [Msg {msg_id}]: CHANNEL_BREAKEVEN_ENABLED is false.")
+        return
     if target_signal.get("status") in ("PENDING", "PENDING_DELAY") and action not in (
         "ACTION_FULL_CLOSE",
         "FULL_CLOSE",
@@ -6024,7 +6031,8 @@ async def _handle_new_message_unlocked(event: Any) -> Optional[Tuple[Optional[st
 
     is_forward = getattr(msg, "forward", None) is not None
     # Single-pass parse: run pure-CPU Gates 1-4 once (skipping Gate 5 & Pipeline Output log until live_price is known).
-    parsed = parse_message(
+    parsed, btcxau_link = _parse_channel_message(
+        chat_id,
         raw_text,
         message_id=msg_id,
         is_reply=is_reply_evt,
@@ -6051,6 +6059,15 @@ async def _handle_new_message_unlocked(event: Any) -> Optional[Tuple[Optional[st
     if parsed.event_type == "TRADE_MANAGEMENT" or parsed.is_management:
         action = parsed.management_action
         logger.info(f"Processing Trade Management: {action} [Msg ID: {msg_id} | Chat: {chat_id}]")
+
+        if not target_signal and btcxau_link == "ambiguous":
+            logger.warning(f"[BTCXAU] {action} [Msg {msg_id}] not applied: it could mean BTCXAU or another open trade.")
+            await notify_saved_messages(
+                f"⚠️ **Command not applied: instrument unclear [ID: {msg_id}]**\n"
+                f"• BTCXAU and another trade are both open in channel `{chat_id}`.\n"
+                "• Reply to the signal you mean, or name the instrument."
+            )
+            return
 
         if not target_signal:
             if action in ("ACTION_CANCEL_PENDING", "CANCEL_PENDING"):
@@ -6442,6 +6459,41 @@ async def _handle_new_message_unlocked(event: Any) -> Optional[Tuple[Optional[st
         return exec_alert, True
 
 
+def _btcxau_follow_up(chat_id: Any, text: str, *, reply_to: Any = None, edited: Any = None) -> str:
+    """Whether a message that does not name BTCXAU belongs to a BTCXAU trade.
+
+    "linked": the replied-to or edited signal is BTCXAU. "channel": only BTCXAU trades are open in this
+    chat. "ambiguous": BTCXAU and something else are open here. "": not a BTCXAU follow-up.
+    """
+    if not could_be_btcxau_follow_up(text):
+        return ""
+    for ref in (reply_to, edited):
+        signal = state_mgr.get_signal(ref, chat_id=chat_id) if ref is not None else None
+        if isinstance(signal, dict):
+            return "linked" if is_btcxau(signal.get("symbol")) else ""
+    kinds = {
+        is_btcxau(signal.get("symbol"))
+        for _, signal in state_mgr.get_open_or_pending_signals()
+        if isinstance(signal, dict) and _chat_ids_match(signal.get("chat_id"), chat_id)
+    }
+    if kinds == {True}:
+        return "channel"
+    return "ambiguous" if True in kinds else ""
+
+
+def _parse_channel_message(chat_id: Any, text: str, *, edited: Any = None, **options: Any) -> Tuple[Any, str]:
+    """`parse_message` plus the BTCXAU association; never falls back to gold for a BTCXAU follow-up."""
+    link = _btcxau_follow_up(chat_id, text, reply_to=options.get("reply_to_msg_id"), edited=edited)
+    if link not in ("linked", "channel"):
+        parsed = parse_message(text, **options)
+    else:
+        parsed = parse_message(text, btcxau_context=True, **options)
+        if link == "channel" and parsed is not None and (parsed.event_type == "NEW_SIGNAL" or parsed.is_entry):
+            # A new entry is not a follow-up: without small prices it keeps its usual meaning.
+            parsed = None if has_small_decimal_price(text) else parse_message(text, **options)
+    return parsed, link
+
+
 async def handle_new_message(event: Any) -> None:
     """Handler for new messages in monitored Telegram channels (serialized per (chat_id, msg_id))."""
     if session_trading_blocked():
@@ -6789,8 +6841,10 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
             else live_price
         )
     )
-    parsed = parse_message(
+    parsed, _ = _parse_channel_message(
+        chat_id,
         raw_text,
+        edited=msg_id,
         message_id=msg_id,
         is_edit=True,
         is_forward=is_forward,
@@ -7716,7 +7770,7 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
                 if (isinstance(existing_layer, dict) and existing_layer.get("status") in ("OPEN", "PENDING", "CLOSED", "RUNNER")) or l_lot <= 0.0:
                     continue
                 target_px_rounded = round_price(float(target_px))
-                if any(abs(target_px_rounded - op) < (0.01 if target_px_rounded >= 500.0 else 0.00001) for op in occupied_prices):
+                if any(abs(target_px_rounded - op) < (0.01 if target_px_rounded >= 1000.0 else 0.00001) for op in occupied_prices):
                     continue
                 t, o_type = await _mt5_call(
                     _place_edit_layer_order,
