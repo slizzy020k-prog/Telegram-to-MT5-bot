@@ -12,7 +12,7 @@ for package in ("customtkinter", "MetaTrader5", "numpy", "tzdata") + (("pystray"
     binaries += b
     hiddenimports += h
 # The engine is imported only when Start is pressed, so name it explicitly.
-hiddenimports += ["mt5_link", "instruments", "price_report", "engine_telemetry", "policy_settings", "dashboard.strategy", "main", "sqlite3", "PIL.ImageTk", "PIL._tkinter_finder", "telethon", "dotenv"]
+hiddenimports += ["tcfx_channel", "mt5_link", "instruments", "price_report", "engine_telemetry", "policy_settings", "dashboard.strategy", "main", "sqlite3", "PIL.ImageTk", "PIL._tkinter_finder", "telethon", "dotenv"]
 
 # Icon and Windows version details, generated here so they always match dashboard.__version__.
 sys.path.insert(0, SPECPATH)

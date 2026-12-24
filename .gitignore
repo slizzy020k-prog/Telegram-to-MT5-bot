@@ -46,5 +46,6 @@ build/
 dist/
 .venv-build/
 lot_cap_status.json
+tcfx_status.json
 engine_telemetry.json
 !.env.example

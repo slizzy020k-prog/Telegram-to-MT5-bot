@@ -414,6 +414,22 @@ try:
         ]
 except Exception:
     CHANNEL_IDS = [-1001234567890]
+# Trading Central FX is often quoted without Telegram's -100 supergroup prefix.
+CHANNEL_IDS = [-1002439412709 if ch == -2439412709 else ch for ch in CHANNEL_IDS]
+
+# Trading Central FX | Elite VIP (see tcfx_channel.py). The channel must also be listed in CHANNEL_IDS.
+TCFX_CHANNEL_IDS = [c.strip() for c in (os.getenv("TCFX_CHANNEL_IDS") or "-1002439412709").split(",") if c.strip()]
+# Which of "3700 (3699.75)" to use, for entry and stop together.
+TCFX_PRICE_SELECTION: str = (
+    "ALTERNATIVE" if (os.getenv("TCFX_PRICE_SELECTION") or "").strip().upper() == "ALTERNATIVE" else "PRIMARY")
+# Volume multiplier for "LOW LOTSIZE" messages, above 0 and up to 1. Unset: the normal size is used.
+try:
+    _low_lot = float(os.getenv("TCFX_LOW_LOT_MULTIPLIER") or 0)
+except ValueError:
+    raise ValueError("TCFX_LOW_LOT_MULTIPLIER must be a number above 0 and up to 1") from None
+if not 0 <= _low_lot <= 1:
+    raise ValueError("TCFX_LOW_LOT_MULTIPLIER must be a number above 0 and up to 1")
+TCFX_LOW_LOT_MULTIPLIER = _low_lot or None
 
 # Exclusive US30 OCO Stop-Order channel settings (isolated from all other channels)
 from us30_channel import parse_channel_id_set as _parse_us30_channel_ids
