@@ -7,7 +7,7 @@ import sys
 import time
 from collections import deque
 from dataclasses import replace
-from tkinter import messagebox
+from tkinter import TclError, messagebox
 from typing import Callable, Optional
 
 import customtkinter as ctk
@@ -15,11 +15,13 @@ import customtkinter as ctk
 from dashboard import __version__, market as md, models as m, theme as t
 from dashboard.chart import Chart, price_text
 from dashboard.controller import CopierController
+from dashboard.diagnostics import classify
 from dashboard.neon import (NeonButton, Surface, TextHandle, backdrop, bar_image, brand_image, gauge_image,
                             mix)
-from dashboard.settings_store import RISK_FIELDS, SYMBOL_FIELDS
+from dashboard.pages import PagesMixin
 
-PAGES = ("Dashboard", "Market Watch", "Channels & Groups", "Symbol Mapping", "Risk Settings", "System Logs")
+PAGES = ("Dashboard", "Market Watch", "Channels & Groups", "Symbol Mapping", "Risk Settings", "System Logs",
+         "Connection & Setup")
 COLUMNS = (("TIME", .10), ("CHANNEL", .24), ("SYMBOL", .13), ("TYPE", .09), ("LOT", .08), ("SL / TP", .23),
            ("STATUS", .13))
 QUICK = (("BASE_LAYER_LOTS", "Lot size"), ("ENFORCE_HIGH_RISK_LOT_CAP", "Lot cap"),
@@ -45,7 +47,7 @@ def _label(master, text="", size=13, color=t.TEXT, bold=False, **kwargs):
 
 
 class LogConsole(ctk.CTkFrame):
-    def __init__(self, master, searchable: bool = False):
+    def __init__(self, master, searchable: bool = False, actions: Optional[tuple] = None):
         super().__init__(master, fg_color=t.CONSOLE, border_width=0, corner_radius=8, bg_color=t.CONSOLE)
         self.pack_propagate(False)
         self.entries: list = []
@@ -57,14 +59,26 @@ class LogConsole(ctk.CTkFrame):
         ctk.CTkCheckBox(bar, text="Auto-scroll", variable=self.autoscroll, fg_color=t.VIOLET,
                         text_color=t.MUTED, checkbox_width=16, checkbox_height=16).pack(side="right", padx=10)
         self.level = ctk.StringVar(value="ALL")
+        self.connection = ctk.StringVar(value="All sources")
         self.search = ctk.StringVar()
         if searchable:
-            ctk.CTkOptionMenu(bar, values=["ALL", *t.LEVEL_COLORS], variable=self.level, width=110, height=24,
-                              fg_color=t.BG_2, button_color=t.BORDER,
-                              command=lambda _=None: self.redraw()).pack(side="right", padx=6)
-            ctk.CTkEntry(bar, textvariable=self.search, width=200, height=24, fg_color=t.BG_2,
-                         border_color=t.BORDER).pack(side="right")
-            _label(bar, "Search", 12, t.MUTED).pack(side="right", padx=6)
+            tools = ctk.CTkFrame(self, fg_color="transparent")
+            tools.pack(fill="x", padx=10, pady=(4, 0))
+            export, folder = actions
+            for text, command in (("Export", lambda: export(self.lines())), ("Copy selected", self.copy_selected),
+                                  ("Open log folder", folder)):
+                _button(tools, text, command, width=92, height=22).pack(side="right", padx=(4, 0))
+            filters = ctk.CTkFrame(self, fg_color="transparent")
+            filters.pack(fill="x", padx=10, pady=(4, 0))
+            for values, variable, width in ((["ALL", *t.LEVEL_COLORS], self.level, 100),
+                                            (["All sources", "Telegram", "MT5", "Engine", "Market data"],
+                                             self.connection, 124)):
+                ctk.CTkOptionMenu(filters, values=values, variable=variable, width=width, height=22,
+                                  fg_color=t.BG_2, button_color=t.BORDER, dynamic_resizing=False,
+                                  command=lambda _=None: self.redraw()).pack(side="left", padx=(0, 6))
+            _label(filters, "Search", 12, t.MUTED).pack(side="left", padx=(4, 6))
+            ctk.CTkEntry(filters, textvariable=self.search, width=80, height=22, fg_color=t.BG_2,
+                         border_color=t.BORDER).pack(side="left", fill="x", expand=True)
             self.search.trace_add("write", lambda *_: self.redraw())
         self.text = ctk.CTkTextbox(self, fg_color=t.CONSOLE, height=40, wrap="word",
                                    font=ctk.CTkFont(family="Consolas", size=12))
@@ -76,7 +90,22 @@ class LogConsole(ctk.CTkFrame):
 
     def _visible(self, entry) -> bool:
         level, needle = self.level.get(), self.search.get().lower()
-        return (level == "ALL" or entry[2] == level) and needle in entry[3].lower()
+        source = self.connection.get()
+        return ((level == "ALL" or entry[2] == level) and needle in entry[3].lower()
+                and (source == "All sources" or classify(entry[3]) == source))
+
+    def lines(self) -> list:
+        """The filtered entries as text (already redacted when they were recorded)."""
+        return [f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(c))}  {level:<7}  {message}"
+                for _, c, level, message in self.entries if self._visible((0, c, level, message))]
+
+    def copy_selected(self) -> None:
+        try:
+            text = self.text.get("sel.first", "sel.last")
+        except TclError:  # nothing selected
+            return
+        self.clipboard_clear()
+        self.clipboard_append(text)
 
     def add(self, entries) -> None:
         if not entries:
@@ -107,7 +136,7 @@ class LogConsole(ctk.CTkFrame):
         self.redraw()
 
 
-class DashboardApp(ctk.CTk):
+class DashboardApp(PagesMixin, ctk.CTk):
     def __init__(self, controller: CopierController, confirm: Optional[Callable[[str, str], bool]] = None,
                  poll_ms: int = 250):
         ctk.set_appearance_mode("dark")
@@ -173,11 +202,16 @@ class DashboardApp(ctk.CTk):
         self.zoom_out_button = NeonButton(c, "−", lambda: self.chart.zoom(1), size=13)
         self.latest_button = NeonButton(c, "Latest", self.chart.latest, size=10)
         self.refresh_button = NeonButton(c, "500 ms", self.cycle_refresh, size=10)
+        self.reset_button = NeonButton(c, "Reset", self.chart.reset, size=10)
+        self.auto_button = NeonButton(c, "Auto", self.chart.toggle_auto, size=10)
+        self.full_button = NeonButton(c, "Full screen", self.toggle_fullscreen, t.VIOLET, 10)
+        self.fullscreen = False
+        self.bind("<Escape>", lambda _e: self.fullscreen and self.toggle_fullscreen())
         self._buttons = [*self.nav.values(), self.status_button, self.mt5_button, self.quick_button,
                          self.simulate_button, self.stop_button, self.pause_button,
                          *self.instrument_buttons.values(), *self.timeframe_buttons.values(),
                          self.chart_mode_button, self.zoom_in_button, self.zoom_out_button, self.latest_button,
-                         self.refresh_button]
+                         self.refresh_button, self.reset_button, self.auto_button, self.full_button]
         live = "Dry run" if self.controller.store.is_dry_run() else "Live"
         self.live_label = live
         self.mode_switch = ctk.CTkSegmentedButton(
@@ -188,37 +222,8 @@ class DashboardApp(ctk.CTk):
         self.mode_switch.set("Simulation" if self.controller.simulation else live)
 
         self.console = LogConsole(self)
-        self.log_view = LogConsole(self, searchable=True)
-        self.channel_frame = ctk.CTkScrollableFrame(self, fg_color=t.PANEL, bg_color=t.PANEL)
-        self.symbol_frame, self.symbol_vars, self.symbol_running = self._form(SYMBOL_FIELDS)
-        self.risk_frame, self.risk_vars, self.risk_running = self._form(RISK_FIELDS)
-        self.form_bars = {}
-        for page, variables in (("Symbol Mapping", self.symbol_vars), ("Risk Settings", self.risk_vars)):
-            bar = ctk.CTkFrame(self, fg_color=t.PANEL, bg_color=t.PANEL)
-            _button(bar, "Save changes", lambda v=variables: self.save(v), mix(t.PANEL, t.GREEN, .3),
-                    width=150, height=32).pack(side="left")
-            _button(bar, "Reload saved values", lambda v=variables: self.reload(v), width=170,
-                    height=32).pack(side="left", padx=8)
-            self.form_bars[page] = bar
-
-    def _form(self, fields):
-        """A form over `.env` values. Returns (frame, {key: StringVar}, {key: label})."""
-        frame = ctk.CTkScrollableFrame(self, fg_color=t.PANEL, bg_color=t.PANEL)
-        variables, running = {}, {}
-        values = self.controller.store.values()
-        for row, field in enumerate(fields):
-            _label(frame, field.label, 13).grid(row=row, column=0, sticky="w", padx=12, pady=6)
-            var = ctk.StringVar(value=values[field.key])
-            if field.kind == "bool":
-                ctk.CTkSwitch(frame, text="", variable=var, onvalue="true", offvalue="false",
-                              progress_color=t.GREEN).grid(row=row, column=1, sticky="w")
-            else:
-                ctk.CTkEntry(frame, textvariable=var, width=240, fg_color=t.WELL,
-                             border_color=mix(t.PANEL, t.CYAN, .35)).grid(row=row, column=1, sticky="w")
-            running[field.key] = _label(frame, "", 11, t.MUTED)
-            running[field.key].grid(row=row, column=2, sticky="w", padx=12)
-            variables[field.key] = var
-        return frame, variables, running
+        self.log_view = LogConsole(self, searchable=True, actions=(self.export_logs, self.open_log_folder))
+        self._build_pages()
 
     def _place(self, widget, x, y, w, h):
         widget.configure(width=max(20, int(w)), height=max(20, int(h)))
@@ -250,16 +255,15 @@ class DashboardApp(ctk.CTk):
         self.chart.box = None
         self.chart.reset_view()
         self._regions.clear()
-        for widget in (self.console, self.log_view, self.channel_frame, self.symbol_frame, self.risk_frame,
-                       *self.form_bars.values()):
+        for widget in (self.console, self.log_view, *self._page_widgets):
             widget.place_forget()
         pixels = (max(1, int(W * self.k)), max(1, int(H * self.k)))
         c.create_image(0, 0, image=c.photo(("backdrop", pixels), backdrop(*pixels)), anchor="nw")
         self._draw_chrome(W, H)
         {"Dashboard": self._layout_dashboard, "Market Watch": self._layout_market,
-         "Channels & Groups": self._layout_channels, "Symbol Mapping": self._layout_form,
-         "Risk Settings": self._layout_form, "System Logs": self._layout_logs}[self.current_page](
-            202, 70, W - 12, H - 12)
+         "Channels & Groups": self._layout_channels, "Symbol Mapping": self._layout_symbols,
+         "Risk Settings": self._layout_risk, "System Logs": self._layout_logs,
+         "Connection & Setup": self._layout_setup}[self.current_page](202, 70, W - 12, H - 12)
         self.paint()
 
     def _draw_chrome(self, W, H):
@@ -279,9 +283,9 @@ class DashboardApp(ctk.CTk):
         for i, name in enumerate(PAGES):
             button = self.nav[name]
             button.accent = t.CYAN if name == self.current_page else t.DIM
-            y = 72 + i * 38
-            button.draw((12, y, 178, y + 31))
-        top = 308
+            y = 72 + i * 34
+            button.draw((12, y, 178, y + 29))
+        top = 312
         bottom = min(H - 126, top + 28 + 4 * 31 + 42)
         c.panel((10, top, 180, bottom), t.VIOLET, glow=80)
         c.text(22, top + 9, "QUICK CONTROLS", 9.5, t.VIOLET, True)
@@ -302,12 +306,13 @@ class DashboardApp(ctk.CTk):
                    t.MUTED, True)
             outline = c.round_rect((box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2), 16, outline="", width=2)
             self._hover_boxes.append((box, outline, accent))
-        c.text(x0 + 2, y0 + 116, "MARKET WATCH", 11, t.TEXT, True)
-        card_top, card_h = y0 + 136, 128 if compact else 172
+        c.text(x0 + 2, y0 + 156, "MARKET WATCH", 11, t.TEXT, True)
+        self._metric_top = y0 + 112
+        card_top, card_h = y0 + 176, 128 if compact else 172
         card_w = (x1 - x0 - 36) / 4
         self._card_boxes = [(x0 + i * (card_w + 12), card_top, x0 + i * (card_w + 12) + card_w, card_top + card_h)
                             for i in range(4)]
-        terminal_h = max(108, min(170, self.H * .19))
+        terminal_h = 100 if compact else max(108, min(170, self.H * .19))
         table = self._table_box = (x0, card_top + card_h + 16, x1, y1 - terminal_h - 14)
         c.panel(table, t.CYAN)
         c.text(x0 + 16, table[1] + 12, "LIVE SIGNAL EXECUTIONS", 11.5, t.TEXT, True)
@@ -337,12 +342,14 @@ class DashboardApp(ctk.CTk):
                            for n, i in enumerate(md.INSTRUMENTS)}
         table_h = max(118, min(176, self.H * .2))
         side = 236 if self.W < 1150 else 264
-        chart = self._chart_panel = (x0, y0 + 60, x1 - side - 12, y1 - table_h - 10)
+        chart = self._chart_panel = ((x0, y0 + 60, x1, y1) if self.fullscreen else
+                                     (x0, y0 + 60, x1 - side - 12, y1 - table_h - 10))
         self._stats_box = (x1 - side, y0 + 60, x1, y1 - table_h - 10)
         self._positions_box = (x0, y1 - table_h, x1, y1)
         c.panel(chart, t.CYAN, top="#0E1730", bottom="#060A17")
-        c.panel(self._stats_box, t.VIOLET)
-        c.panel(self._positions_box, t.CYAN)
+        if not self.fullscreen:
+            c.panel(self._stats_box, t.VIOLET)
+            c.panel(self._positions_box, t.CYAN)
         x, y = chart[0] + 10, chart[1] + 9
         narrow = chart[2] - chart[0] < 620
         step = 32 if narrow else 40
@@ -352,43 +359,22 @@ class DashboardApp(ctk.CTk):
         x += 8
         for button, w in ((self.chart_mode_button, 62 if narrow else 74), (self.zoom_out_button, 26),
                           (self.zoom_in_button, 26), (self.latest_button, 46 if narrow else 58),
-                          (self.refresh_button, 52 if narrow else 66)):
+                          (self.refresh_button, 52 if narrow else 66), (self.reset_button, 46),
+                          (self.auto_button, 42), (self.full_button, 76)):
+            if x + w > chart[2] - 8:
+                x, y = chart[0] + 10, y + 30
             button.draw((x, y, x + w, y + 24))
             x += w + 4
-        self._chart_box = (chart[0] + 14, chart[1] + 42, chart[2] - 8, chart[3] - 8)
-
-    def _layout_channels(self, x0, y0, x1, y1):
-        self.canvas.panel((x0, y0, x1, y1), t.CYAN, top=t.PANEL, bottom=t.PANEL)
-        self.canvas.text(x0 + 18, y0 + 14, "Channels & Groups", 18, bold=True)
-        self.canvas.create_text(
-            (x0 + 18) * self.k, (y0 + 44) * self.k, anchor="nw", fill=t.MUTED, font=self.canvas.font(12),
-            width=(x1 - x0 - 36) * self.k,
-            text="Switching a channel off blocks NEW orders from it. Its open trades are still managed. The "
-                 "command-line copier ignores these switches. Per-channel risk multipliers are not supported.")
-        self._place(self.channel_frame, x0 + 12, y0 + 86, x1 - x0 - 48, y1 - y0 - 100)
-
-    def _layout_form(self, x0, y0, x1, y1):
-        symbols = self.current_page == "Symbol Mapping"
-        self.canvas.panel((x0, y0, x1, y1), t.VIOLET if symbols else t.MAGENTA, top=t.PANEL, bottom=t.PANEL)
-        self.canvas.text(x0 + 18, y0 + 14, self.current_page, 18, bold=True)
-        note = ("Instrument → your broker's MT5 symbol. BTCXAU is only shown in Market Watch; the copier does not "
-                "trade it." if symbols else
-                "Saved to .env after a backup; applied the next time the app starts. Telegram commands can change "
-                "running values without changing .env. Magic number and DRY_RUN are read-only here.")
-        self.canvas.create_text((x0 + 18) * self.k, (y0 + 44) * self.k, anchor="nw", fill=t.MUTED,
-                                font=self.canvas.font(12), width=(x1 - x0 - 36) * self.k, text=note)
-        self._place(self.symbol_frame if symbols else self.risk_frame, x0 + 12, y0 + 84, x1 - x0 - 48,
-                    y1 - y0 - 146)
-        self.form_bars[self.current_page].place(x=int(x0 + 18), y=int(y1 - 48))
-
-    def _layout_logs(self, x0, y0, x1, y1):
-        self.canvas.panel((x0, y0, x1, y1), t.VIOLET)
-        self._place(self.log_view, x0 + 8, y0 + 8, x1 - x0 - 16, y1 - y0 - 16)
+        # A flat, dark plot area keeps reflections from competing with the candles.
+        c.well((chart[0] + 7, y + 30, chart[2] - 6, chart[3] - 6), t.CYAN, 8)
+        self._chart_box = (chart[0] + 14, y + 36, chart[2] - 10, chart[3] - 10)
 
     # -- actions --------------------------------------------------------------
     def show_page(self, name: str) -> None:
         if name != self.current_page:
             self.current_page = name
+            if self.fullscreen:
+                self.fullscreen, self.full_button.text = False, "Full screen"
             self.layout()
 
     def select_chart(self, key: Optional[str] = None, timeframe: Optional[str] = None) -> None:
@@ -397,6 +383,11 @@ class DashboardApp(ctk.CTk):
         self.chart.reset_view()
         self._scroll["positions"] = 0
         self.controller.select_chart(key, timeframe)
+
+    def toggle_fullscreen(self) -> None:
+        self.fullscreen = not self.fullscreen
+        self.full_button.text = "Exit full" if self.fullscreen else "Full screen"
+        self.layout()
 
     def toggle_chart_mode(self) -> None:
         self.chart.mode = "line" if self.chart.mode == "candles" else "candles"
@@ -436,16 +427,6 @@ class DashboardApp(ctk.CTk):
                                "trailing stops, breakeven and channel commands STOP being managed.\n\nTo block only "
                                "new trades, choose No and use Pause parsing."):
             self.controller.stop_engine()
-
-    def save(self, variables) -> None:
-        values = {key: var.get() for key, var in variables.items()}
-        if self.confirm("Save settings", "These settings change how real orders are sized and protected. Save?"):
-            self.controller.save_settings(values)
-
-    def reload(self, variables) -> None:
-        values = self.controller.store.values()
-        for key, var in variables.items():
-            var.set(values[key])
 
     def close(self) -> None:
         if self._closing:
@@ -599,13 +580,11 @@ class DashboardApp(ctk.CTk):
             self._paint_dashboard()
         elif self.current_page == "Market Watch":
             self._paint_market()
-        if self._changed("channels", (self.snap.channels, self.snap.mode)):
-            self._render_channels(self.snap.channels)
-        if self._changed("running", self.snap.running_values):
-            running = dict(self.snap.running_values)
-            for labels in (self.risk_running, self.symbol_running):
-                for key, widget in labels.items():
-                    widget.configure(text=f"running: {running[key]}" if key in running else "")
+        painter = {"Channels & Groups": self._paint_channels, "Symbol Mapping": self._paint_symbols,
+                   "Risk Settings": self._paint_risk, "System Logs": self._paint_logs,
+                   "Connection & Setup": self._paint_setup}.get(self.current_page)
+        if painter:
+            painter()
 
     def _sync_controls(self) -> None:
         snap, market = self.snap, self.market
@@ -673,7 +652,7 @@ class DashboardApp(ctk.CTk):
 
     def _paint_dashboard(self):
         self._region("detail", self.detail.state_key, lambda tag: self.canvas.text(
-            self._table_box[2], self._kpi_boxes[0][3] + 12, self.detail.text[: int((self.W - 320) / 6)], 10,
+            self._table_box[2], self._kpi_boxes[0][3] + 52, self.detail.text[: int((self.W - 320) / 6)], 10,
             self.detail.color, True, anchor="ne", tags=tag))
         history = tuple(self._history)
         if not self.market.simulated and self.market.equity_history:
@@ -691,11 +670,50 @@ class DashboardApp(ctk.CTk):
             self._region(f"card{i}", (quote, self.market.simulated),
                          lambda tag, i=i, q=quote: self._paint_card(tag, i, q))
         self._region("feed", self.market.link, lambda tag: self.canvas.text(
-            self._kpi_boxes[0][0] + 110, self._kpi_boxes[0][3] + 12,
+            self._kpi_boxes[0][0] + 110, self._kpi_boxes[0][3] + 52,
             "SIMULATED PRICES — not broker data" if self.market.simulated else
             "Broker prices" if self.market.link == md.CONNECTED else "", 9.5, t.AMBER if self.market.simulated
             else t.GREEN, True, tags=tag))
-        self._region("rows", (self.snap.signals, self._scroll["signals"]), self._paint_rows)
+        metrics = self._metrics()
+        self._region("metrics", metrics, lambda tag: self._paint_metrics(tag, metrics))
+        ready = self._readiness()
+        self._region("rows", (self.snap.signals, self._scroll["signals"], ready), self._paint_rows)
+
+    def _metrics(self):
+        currency, balance, floating, equity, credit, realised, _, count = self._account_view()
+        sim = self.snap.mode == m.SIMULATION
+        account = None if sim or self.market.simulated or self.market.link != md.CONNECTED else self.market.account
+        if sim:
+            realised = None if self.snap.day_pct is None else self.snap.balance - 10_000.0
+        money = lambda v, sign="": "—" if v is None else f"{v:{sign},.2f}"
+        get = lambda name: None if account is None else getattr(account, name)
+        level = get("margin_level")
+        return (("Equity", money(equity)), ("Broker credit", money(credit)), ("Free margin", money(get("free_margin"))),
+                ("Used margin", money(get("used_margin"))),
+                ("Margin level", "—" if level is None else f"{level:,.0f}%"),
+                ("Realised today", money(realised, "+")), ("Positions", "—" if count is None else str(count)),
+                ("Pending orders", "—" if get("pending") is None else str(get("pending"))))
+
+    def _paint_metrics(self, tag, metrics):
+        c = self.canvas
+        x0, x1 = self._kpi_boxes[0][0], self._kpi_boxes[2][2]
+        width = (x1 - x0 + 6) / len(metrics)
+        y = self._metric_top
+        for i, (label, value) in enumerate(metrics):
+            x = x0 + i * width
+            c.well((x, y, x + width - 6, y + 36), t.CYAN if i < 5 else t.VIOLET, 8, tags=tag)
+            c.text(x + 9, y + 5, label, 8.5, t.MUTED, True, tags=tag)
+            c.text(x + width - 14, y + 26, value, 11.5 if len(value) < 13 else 9.5, t.TEXT, True, anchor="e",
+                   tags=tag)
+
+    def _readiness(self):
+        """Real states only, shown while there is nothing to list."""
+        snap = self.snap
+        channels = snap.channels
+        return (("Telegram", snap.telegram.replace("TG ", "").title()),
+                ("MT5", self.market.link.replace("MT5 ", "").title()),
+                ("Engine", snap.engine.replace("ENGINE ", "").title()),
+                ("Channels on", f"{sum(ch.enabled for ch in channels)} of {len(channels)}"))
 
     def _paint_kpi(self, tag, index, value, sub, series):
         c = self.canvas
@@ -844,6 +862,8 @@ class DashboardApp(ctk.CTk):
             c.text(cx, cy - 9, "AWAITING SIGNALS", 12, t.TEXT, True, anchor="center", tags=tag)
             c.text(cx, cy + 11, "Trades appear here when a signal is received.", 10, t.MUTED, anchor="center",
                    tags=tag)
+            if y1 - y0 >= 86:
+                self._paint_chips(tag, cx, cy + 22, x1 - x0)
             return
         r = max(16, min(44, (y1 - y0) / 2 - 30))
         for n, share in enumerate((1.0, .68, .36)):
@@ -854,6 +874,17 @@ class DashboardApp(ctk.CTk):
         c.text(cx, cy - 18 + r + 18, "AWAITING SIGNALS", 12, t.TEXT, True, anchor="center", tags=tag)
         c.text(cx, cy - 18 + r + 36, "Trades appear here when a signal is received.", 10, t.MUTED, anchor="center",
                tags=tag)
+        if y1 - cy - r > 62:
+            self._paint_chips(tag, cx, cy - 18 + r + 52, x1 - x0)
+
+    def _paint_chips(self, tag, cx, top, room):
+        chips = self._readiness()
+        width = min(170, (room - 30) / len(chips))
+        left = cx - width * len(chips) / 2
+        for i, (label, value) in enumerate(chips):
+            x = left + i * width
+            self.canvas.well((x + 3, top, x + width - 3, top + 22), t.CYAN, 8, tags=tag)
+            self.canvas.text(x + width / 2, top + 11, f"{label}: {value}", 9.5, t.TEXT, anchor="center", tags=tag)
 
     def _paint_market(self):
         c, market = self.canvas, self.market
@@ -870,9 +901,14 @@ class DashboardApp(ctk.CTk):
             self._region(f"tab{quote.key}", (quote.key == key, quote.status, quote.bid, quote.change_pct),
                          lambda _tag, q=quote: self.instrument_buttons[q.key].redraw())
         quote = market.quote(key)
-        self._region("stats", (quote, key, market.link, market.detail), lambda tag: self._paint_stats(tag, quote))
+        self.auto_button.configure(accent=t.CYAN if self.chart.auto else t.DIM)
+        if not self.fullscreen:
+            self._region("stats", (quote, key, market.link, market.detail),
+                         lambda tag: self._paint_stats(tag, quote))
         if market.chart_key == key and market.timeframe == timeframe:
             self.chart.show(self._chart_box, market)
+        if self.fullscreen:
+            return
         positions = None if market.positions is None else tuple(p for p in market.positions if p.key == key)
         self._region("positions", (positions, key, self._scroll["positions"], market.link),
                      lambda tag: self._paint_positions(tag, key, positions, quote.digits))
@@ -971,22 +1007,3 @@ class DashboardApp(ctk.CTk):
             if "halo" in self.canvas.gettags(item):
                 self.canvas.itemconfigure(item, state="hidden" if on else "normal")
         self.after(700, self._pulse, not on)
-
-    def _render_channels(self, channels) -> None:
-        for child in self.channel_frame.winfo_children():
-            child.destroy()
-        self.channel_switches = {}
-        if not channels:
-            _label(self.channel_frame, "No channels configured (CHANNEL_IDS in .env).", 12, t.MUTED).pack(pady=20)
-        for channel in channels:
-            line = ctk.CTkFrame(self.channel_frame, fg_color=t.BG_2, border_width=1,
-                                border_color=mix(t.PANEL, t.CYAN, .3))
-            line.pack(fill="x", pady=4, padx=4)
-            _label(line, channel.name, 13, bold=True, width=260, anchor="w").pack(side="left", padx=12, pady=10)
-            _label(line, channel.chat_id, 12, t.MUTED).pack(side="left")
-            var = ctk.BooleanVar(value=channel.enabled)
-            switch = ctk.CTkSwitch(
-                line, text="Enabled" if channel.enabled else "Disabled", variable=var, progress_color=t.GREEN,
-                command=lambda c=channel.chat_id, v=var: self.controller.toggle_channel(c, v.get()))
-            switch.pack(side="right", padx=12)
-            self.channel_switches[channel.chat_id] = switch

@@ -6,6 +6,7 @@ bar, price line and position levels are redrawn as ticks arrive.
 
 from __future__ import annotations
 
+import math
 import time
 from typing import List, Optional, Sequence, Tuple
 
@@ -39,6 +40,17 @@ def overlay_levels(positions: Sequence[md.Position]) -> List[Tuple[float, str, s
     return [(price, color, name) for price, color, name in sorted(levels, reverse=True)]
 
 
+def price_ticks(low: float, high: float, wanted: int = 6) -> List[float]:
+    """Round price levels (1, 2, 2.5 or 5 times a power of ten) inside the range."""
+    if not high > low:
+        return []
+    rough = (high - low) / wanted
+    power = 10 ** math.floor(math.log10(rough))
+    step = next(m * power for m in (1, 2, 2.5, 5, 10) if m * power >= rough)
+    first = math.ceil(low / step)
+    return [n * step for n in range(first, int(high / step) + 1)]
+
+
 class Chart:
     def __init__(self, surface: Surface):
         self.s = surface
@@ -46,6 +58,7 @@ class Chart:
         self.mode = "candles"
         self.bars = 80
         self.shift = 0
+        self.auto = True  # price scale follows the visible bars
         self.cursor: Optional[tuple] = None
         self._drag: Optional[tuple] = None
         self._snap: Optional[md.MarketSnapshot] = None
@@ -87,8 +100,30 @@ class Chart:
         self.shift, self._range = 0, None
         self._static_key = self._live_key = None
 
+    def reset(self) -> None:
+        """Latest bars, default zoom and automatic price scale."""
+        self.bars, self.auto = 80, True
+        self.reset_view()
+        self.redraw()
+
+    def toggle_auto(self) -> None:
+        self.auto = not self.auto
+        self.redraw()
+
+    def scale(self, direction: int) -> None:
+        """Stretch or squeeze the price scale by hand (wheel over the price axis)."""
+        if not self._range:
+            return
+        lo, hi = self._range
+        middle, half = (lo + hi) / 2, (hi - lo) / 2 * (1.15 if direction > 0 else 1 / 1.15)
+        self._range, self.auto = (middle - half, middle + half), False
+        self.redraw()
+
     def _wheel(self, event, direction: int) -> None:
-        if self._inside(event):
+        inside = self._inside(event)
+        if inside and inside[0] > self.box[2] - AXIS:
+            self.scale(direction)
+        elif inside:
             self.zoom(direction)
 
     def _press(self, event) -> None:
@@ -163,7 +198,8 @@ class Chart:
                 low, high = min(low, price), max(high, price)
         span = (high - low) or span
         current = self._range
-        if (current is None or low < current[0] or high > current[1] or (current[1] - current[0]) > span * 1.6):
+        if current is None or (self.auto and (low < current[0] or high > current[1]
+                                              or (current[1] - current[0]) > span * 1.6)):
             self._range = (low - span * .08, high + span * .08)
 
         closed = view[:-1]
@@ -174,17 +210,20 @@ class Chart:
             self._static_key, self._live_key = static_key, None
             s.delete("chart_static")
             lo, hi = self._range
-            for i in range(5):
-                value = lo + (hi - lo) * (i + .5) / 5
+            for value in price_ticks(lo, hi):
                 y = self._y(value)
+                if not y0 + 14 <= y <= y1 - (y1 - y0) * .16:
+                    continue
                 s.seg([(x0, y), (x1 - AXIS, y)], t.GRID, tags="chart_static")
-                s.text(x0 + 2, y - 2, price_text(value, quote.digits), 9, t.DIM, mono=True, anchor="sw",
+                s.text(x1 - AXIS + 8, y, price_text(value, quote.digits), 10.5, t.MUTED, mono=True, anchor="w",
                        tags="chart_static")
+            s.seg([(x1 - AXIS, y0 + 14), (x1 - AXIS, y1 - 14)], t.BORDER, tags="chart_static")
             stamp = "%d %b" if snap.timeframe == "D1" else "%H:%M"
             step = max(1, len(view) // 6)
             for i in range(step // 2, len(view), step):
+                s.seg([(self._x(i), y0 + 16), (self._x(i), y1 - 15)], t.GRID, tags="chart_static")
                 # MT5 bar times are broker server time, so they are shown without conversion.
-                s.text(self._x(i), y1 - 1, time.strftime(stamp, time.gmtime(view[i].time)), 9, t.DIM,
+                s.text(self._x(i), y1 - 1, time.strftime(stamp, time.gmtime(view[i].time)), 10.5, t.MUTED,
                        anchor="s", tags="chart_static")
             s.text(x0 + 2, y1 - (y1 - y0) * .15, "TICK VOLUME", 8.5, t.MUTED, True, tags="chart_static")
             for i, bar in enumerate(closed):
@@ -208,6 +247,11 @@ class Chart:
                 label = price_text(quote.bid, quote.digits) if fresh else "STALE " + price_text(quote.bid, quote.digits)
                 tags.append((quote.bid, t.CYAN if fresh else t.DIM, label))
             self._levels(tags, x0, x1, quote.digits)
+            for p in positions:
+                y = self._y(p.entry)
+                if y0 + 22 <= y <= y1 - (y1 - y0) * .17:
+                    s.badge((x0 + 2, y - 8, x0 + 60, y + 8), f"{p.profit:+.2f}",
+                            t.GREEN if p.profit >= 0 else t.RED, 9, tags="chart_live")
             if not fresh:
                 s.text((x0 + x1 - AXIS) / 2, y0 + 12, f"{quote.status} — not a live price", 12, t.AMBER, True,
                        anchor="center", tags="chart_live")
@@ -261,8 +305,9 @@ class Chart:
             if 0 <= index < len(self._view):
                 bar = self._view[index]
                 cx = self._x(index)
-                s.seg([(cx, y0), (cx, y1 - 14)], t.MUTED, 1, (3, 3), tags="chart_cross")
-                s.seg([(x0, y), (x1 - AXIS, y)], t.MUTED, 1, (3, 3), tags="chart_cross")
+                s.seg([(cx, y0 + 14), (cx, y1 - 14)], t.TEXT, 1, (4, 3), tags="chart_cross")
+                s.seg([(x0, y), (x1 - AXIS, y)], t.TEXT, 1, (4, 3), tags="chart_cross")
+                s.dot(cx, self._y(bar.close), t.CYAN, 2.5, tags=("chart_cross",))
                 lo, hi = self._range
                 top, bottom = y0 + 20, y1 - (y1 - y0) * .17
                 value = lo + (bottom - y) / (bottom - top) * (hi - lo)
@@ -273,6 +318,19 @@ class Chart:
                 s.badge((cx - 44, y1 - 15, cx + 44, y1), time.strftime(stamp, time.gmtime(bar.time)), t.VIOLET, 9,
                         True, tags="chart_cross")
         d = quote.digits
-        s.text(x0 + 2, y0, f"O {price_text(bar.open, d)}   H {price_text(bar.high, d)}   "
-                           f"L {price_text(bar.low, d)}   C {price_text(bar.close, d)}   Vol {bar.volume:g}",
-               10.5, t.MUTED, mono=True, tags="chart_cross")
+        change = "" if not bar.open else f"  {100 * (bar.close - bar.open) / bar.open:+.2f}%"
+        x = x0 + 2
+        for label, value, color in (("O", price_text(bar.open, d), t.TEXT), ("H", price_text(bar.high, d), t.GREEN),
+                                    ("L", price_text(bar.low, d), t.RED),
+                                    ("C", price_text(bar.close, d) + change,
+                                     t.GREEN if bar.close >= bar.open else t.RED),
+                                    ("Vol", f"{bar.volume:g}", t.TEXT)):
+            s.text(x, y0, label, 10.5, t.MUTED, True, tags="chart_cross")
+            x += 12 + 4 * (len(label) - 1)
+            s.text(x, y0, value, 10.5, color, mono=True, tags="chart_cross")
+            x += len(value) * 6.2 + 10
+        if quote.updated and x < x1 - AXIS - 80:
+            age = max(0, int(time.time() - quote.updated))
+            fresh = quote.status == md.LIVE_TICK
+            s.text(x1 - AXIS - 4, y0, f"tick {age}s ago", 10, t.GREEN if fresh and age < 10 else t.AMBER, True,
+                   anchor="ne", tags="chart_cross")

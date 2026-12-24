@@ -69,7 +69,9 @@ def test_simulate_pause_stop_and_log_display(app):
 
 def test_channel_switch_and_log_filter_and_clear(app):
     pump(app)
-    app.channel_switches["SIM-1"].toggle()
+    app.show_page("Channels & Groups")
+    pump(app, 0.2)
+    app.channel_switches["SIM-1"].invoke()
     settle(app)
     assert app.controller.get_dashboard_snapshot().channels[0].enabled is False
     app.log_view.search.set("no-such-text")
@@ -112,3 +114,33 @@ def test_layout_fits_small_and_large_windows(app):
             app.show_page(page)
             x0, y0, x1, y1 = app.canvas.bbox("all")
             assert x1 <= size[0] * app.k + 30 and y1 <= size[1] * app.k + 30, (page, size)
+
+
+def test_setup_screen_and_chart_controls(app, monkeypatch):
+    shown = []
+    monkeypatch.setattr("dashboard.app.messagebox.showerror", lambda title, text, **_: shown.append(text))
+    app.show_page("Connection & Setup")
+    pump(app, 0.3)
+    assert [i.title for i in app.config_issues() if "API ID" in i.title]
+    app.connect_telegram()  # Simulation: nothing is contacted
+    settle(app)
+    assert not app.controller.telegram.busy and "Simulation" in shown[0]
+    app.show_page("Market Watch")
+    pump(app, 0.3)
+    app.full_button.invoke()
+    pump(app, 0.2)
+    assert app.fullscreen and app._chart_panel[2] > app.W - 20
+    app.chart.scale(1)
+    assert not app.chart.auto
+    app.reset_button.invoke()
+    assert app.chart.auto and app.chart.bars == 80
+    app.show_page("Dashboard")
+    assert not app.fullscreen
+
+
+def test_lot_boxes_stay_in_step_with_the_saved_value(app):
+    saved = [v.get() for v in app.lot_vars]
+    app.lot_vars[1].set("0.05")
+    assert app.risk_vars["BASE_LAYER_LOTS"].get() == f"[{saved[0]}, 0.05, {saved[2]}, {saved[3]}]"
+    app.reload(app.risk_vars)
+    assert [v.get() for v in app.lot_vars] == saved
