@@ -44,6 +44,7 @@ class Field:
 
 RISK_FIELDS: Tuple[Field, ...] = (
     Field("BASE_LAYER_LOTS", "Lot size per layer (L1, L2, L3, L4)", "lots", "[0.01, 0.01, 0.01, 0.01]", 0.01, 100),
+    Field("CAP_TRADES_TO_LOT_CAP", "Reduce layers to fit the lot cap", "bool", "false"),
     Field("RISK_LOT_MULTIPLIER", "Lot multiplier", "float", "1.0", 0.01, 100),
     Field("MAX_ORDERS_PER_SIGNAL", "Maximum orders per signal", "int", "4", 1, 8),
     Field("ENFORCE_HIGH_RISK_LOT_CAP", "High-risk lot cap", "bool", "false"),
@@ -53,6 +54,14 @@ RISK_FIELDS: Tuple[Field, ...] = (
     Field("FLOAT_LOSS_FORCE_CLOSE_PCT", "Floating loss force-close % (0 = off)", "float", "0.0", 0, 100),
     Field("DAILY_LOSS_LIMIT_GBP", "Daily loss limit, account currency (0 = off)", "float", "0.0", 0, 100000),
     Field("R_LOCK_ENABLED", "R-Lock profit floor", "bool", "false"),
+    Field("DAILY_LOSS_CLOSE_OPEN_TRADES", "Close open trades at daily loss", "bool", "false"),
+    Field("BE_AFTER_TP1", "Breakeven after TP1", "bool", "true"),
+    Field("BE_OFFSET_PIPS", "Breakeven offset (pips)", "float", "12.0", 0, 50),
+    Field("DYNAMIC_ATR_TRAIL_ENABLED", "ATR trailing stop", "bool", "true"),
+    Field("DYNAMIC_ATR_BE_LOCK_ENABLED", "ATR breakeven lock", "bool", "true"),
+    Field("DYNAMIC_ATR_AUTO_BE_ENABLED", "Automatic breakeven", "bool", "false"),
+    Field("DYNAMIC_ATR_MFE_LOCK_ENABLED", "MFE profit lock", "bool", "false"),
+    Field("MANAGE_MANUAL_TRADES_ATR", "Monitor manual positions", "bool", "false"),
 )
 SYMBOL_FIELDS: Tuple[Field, ...] = (
     Field("DEFAULT_SYMBOL", "GOLD / XAUUSD", "symbol", "XAUUSD.s"),
@@ -61,6 +70,52 @@ SYMBOL_FIELDS: Tuple[Field, ...] = (
     Field("BTCXAU_SYMBOL", "BTCXAU (Market Watch only)", "symbol", "BTCXAU"),
 )
 FIELDS: Dict[str, Field] = {f.key: f for f in RISK_FIELDS + SYMBOL_FIELDS}
+# Connection settings. Saved by the Connection & Setup and Channels screens, never by the risk forms.
+SETUP_KEYS = ("TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_PHONE", "CHANNEL_IDS", "MT5_LOGIN",
+              "MT5_SERVER", "MT5_PATH")
+PLACEHOLDERS = {"TELEGRAM_API_ID": ("12345678", "0"), "TELEGRAM_API_HASH": ("your_telegram_api_hash",
+                "your_api_hash", "0123456789abcdef0123456789abcdef"), "CHANNEL_IDS": ("[-1001234567890]",
+                "-1001234567890"), "MT5_LOGIN": ("12345678",)}
+_CHANNEL_RE = re.compile(r"^(-?\d{5,20}|@?[A-Za-z][A-Za-z0-9_]{4,31})$")
+
+
+def parse_channels(raw: str) -> List[str]:
+    """Same forms config.py accepts: a JSON list or comma-separated values."""
+    text = (raw or "").strip()
+    if text.startswith("["):
+        try:
+            return [str(c).strip() for c in json.loads(text) if str(c).strip()]
+        except ValueError:
+            text = text.strip("[]")
+    return [c.strip().strip("\"'") for c in text.split(",") if c.strip().strip("\"'")]
+
+
+def validate_setup(key: str, raw: str) -> str:
+    """Normalised value, or ValueError with a message that never repeats the value."""
+    text = str(raw).strip()
+    if key not in SETUP_KEYS:
+        raise ValueError(f"{key} cannot be edited from the dashboard.")
+    if any(c in text for c in "\r\n\0"):
+        raise ValueError(f"{key} must be a single line.")
+    if key == "CHANNEL_IDS":
+        channels = parse_channels(text)
+        if not channels or not all(_CHANNEL_RE.match(c) for c in channels):
+            raise ValueError("Enter at least one channel ID (for example -1001234567890) or @username.")
+        return json.dumps([int(c) if c.lstrip("-").isdigit() else c for c in channels], separators=(",", ":"))
+    rules = {"TELEGRAM_API_ID": (r"[1-9]\d{3,11}", "API ID must be the number from my.telegram.org."),
+             "TELEGRAM_API_HASH": (r"[0-9a-fA-F]{32}", "API Hash must be 32 letters/digits from my.telegram.org."),
+             "TELEGRAM_PHONE": (r"\+?[0-9 ]{7,20}", "Enter the phone number with country code, e.g. +44…"),
+             "MT5_LOGIN": (r"[1-9]\d{2,14}", "MT5 login must be the account number."),
+             "MT5_SERVER": (r"[^#'\"=]{2,64}", "Enter the broker server name exactly as MT5 shows it."),
+             "MT5_PATH": (r"[^#'\"]{3,260}", "Enter the full path to terminal64.exe.")}
+    pattern, message = rules[key]
+    if not text and key in ("TELEGRAM_PHONE", "MT5_SERVER", "MT5_PATH", "MT5_LOGIN"):
+        return ""
+    if not re.fullmatch(pattern, text):
+        raise ValueError(message)
+    return text
+
+
 _SYMBOL_RE = re.compile(r"^[A-Za-z0-9._#+-]{2,32}$")
 _TRUE, _FALSE = {"1", "true", "yes", "on"}, {"0", "false", "no", "off"}
 
@@ -121,10 +176,12 @@ class SettingsStore:
         self.data_dir = Path(data_dir) if data_dir else resolve_data_dir()
         self.env_path = self.data_dir / ".env"
         self.prefs_path = self.data_dir / "dashboard_config.json"
+        # Variables that existed before the engine loaded .env into the process. Only these override .env.
+        self._external = frozenset(os.environ)
 
     def get(self, key: str, default: str = "") -> str:
         """Effective value: a real environment variable beats `.env`, as load_dotenv does."""
-        if key in os.environ:
+        if key in self._external and key in os.environ:
             return os.environ[key]
         if self.env_path.exists():
             value = dotenv_values(self.env_path).get(key)
@@ -145,7 +202,32 @@ class SettingsStore:
         if errors:
             return [], errors
         changed = {k: v for k, v in clean.items() if _canonical(k, current[k]) != v}
-        shadowed = [k for k in changed if k in os.environ]
+        return self._write(changed)
+
+    def save_setup(self, changes: Dict[str, str]) -> Tuple[List[str], List[str]]:
+        """Connection settings. A blank API Hash keeps the saved one."""
+        clean: Dict[str, str] = {}
+        errors: List[str] = []
+        for key, raw in changes.items():
+            if key == "TELEGRAM_API_HASH" and not str(raw).strip():
+                continue
+            try:
+                value = validate_setup(key, raw)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+            current = self.get(key)
+            if key == "CHANNEL_IDS" and current and parse_channels(current) == parse_channels(value):
+                continue
+            if value != current:
+                clean[key] = value
+        return ([], errors) if errors else self._write(clean)
+
+    def channel_ids(self) -> List[str]:
+        return parse_channels(self.get("CHANNEL_IDS"))
+
+    def _write(self, changed: Dict[str, str]) -> Tuple[List[str], List[str]]:
+        shadowed = [k for k in changed if k in self._external and k in os.environ]
         if shadowed:
             return [], [f"{k} is set as a system environment variable, which overrides .env." for k in shadowed]
         if not changed:

@@ -75,6 +75,11 @@ class Quote:
     updated: Optional[float] = None
     direction: int = 0
     spark: Tuple[float, ...] = ()
+    volume_min: Optional[float] = None
+    volume_max: Optional[float] = None
+    volume_step: Optional[float] = None
+    contract_size: Optional[float] = None
+    trade_mode: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +109,12 @@ class Account:
     realised_today: Optional[float] = None
     transfers_today: Optional[float] = None
     login: str = ""
+    free_margin: Optional[float] = None
+    used_margin: Optional[float] = None
+    margin_level: Optional[float] = None
+    pending: Optional[int] = None
+    kind: str = ""  # Demo, Contest or Real
+    server: str = ""
 
 
 @dataclass(frozen=True)
@@ -142,7 +153,7 @@ class ReadOnlyMT5:
     _ALLOWED = frozenset({
         "initialize", "shutdown", "last_error", "terminal_info", "account_info", "symbol_info",
         "symbol_info_tick", "symbol_select", "symbols_get", "copy_rates_from_pos", "positions_get",
-        "history_deals_get",
+        "history_deals_get", "orders_get",
     })
 
     def __init__(self, module: Any):
@@ -301,6 +312,40 @@ class Mt5Source:
         self._resolved[instrument.key] = (found, self._clock())
         return found
 
+    def preflight(self) -> str:
+        """The engine's own read-only session check; nothing is bypassed or changed."""
+        if self.dry_run:
+            return "Terminal reachable. DRY RUN: the live account preflight does not run."
+        from startup_checks import validate_mt5_session
+
+        ok, problems = validate_mt5_session(self._gateway.executor, self._gateway.config)
+        return "Passed: the engine's account preflight succeeded." if ok else "Failed: " + " ".join(problems)
+
+    def discover(self, key: str) -> List[str]:
+        """Broker symbol names that look like this instrument."""
+        if not self.connected:
+            raise RuntimeError("Connect MT5 first to search the broker's symbols.")
+        instrument = next(i for i in INSTRUMENTS if i.key == key)
+        return matching_symbols(instrument, [str(s.name) for s in (self._call_waiting("symbols_get") or ())])
+
+    def check_symbol(self, name: str) -> Optional[str]:
+        """None when the broker offers it for full trading, otherwise why not."""
+        if not self.connected:
+            raise RuntimeError("Connect MT5 first to validate against the broker.")
+        info = self._call_waiting("symbol_info", name)
+        if info is None:
+            return f"{name} is not offered by this broker."
+        mode = _specs(info)[4]
+        return None if mode in (None, "Full trading") else f"{name} exists, but trading is: {mode}."
+
+    def _call_waiting(self, name: str, *args: Any) -> Any:
+        for _ in range(20):
+            try:
+                return self._call(name, *args)
+            except _Busy:
+                time.sleep(0.05)
+        raise RuntimeError("MT5 is busy with trading; try again.")
+
     # -- polling --------------------------------------------------------------
     def poll(self, chart_key: str, timeframe: str) -> MarketSnapshot:
         if not self.connected:
@@ -407,7 +452,7 @@ class Mt5Source:
                 bid, ask, int(getattr(info, "digits", 2)), ask - bid,
                 100.0 * (bid - previous_close) / previous_close if previous_close else None,
                 max(high, bid) if high else None, min(low, bid) if low else None,
-                updated, direction, tuple(spark),
+                updated, direction, tuple(spark), *_specs(info),
             )
 
     def _poll_candles(self, key: str, timeframe: str) -> None:
@@ -448,9 +493,22 @@ class Mt5Source:
                 self._deals = (sum(money(d) for d in today if d.type in (0, 1)),
                                sum(d.profit for d in today if d.type == 2))
                 self._deals_at = now
+        try:
+            orders = self._call("orders_get")
+        except AttributeError:
+            orders = None
+
+        def number(name: str) -> Optional[float]:
+            value = getattr(info, name, None)
+            return None if value is None else float(value)
+
+        used = number("margin")
         self._account = Account(
             str(info.currency), float(info.balance), float(info.equity), float(getattr(info, "credit", 0.0)),
-            float(info.profit), self._deals[0], self._deals[1], login,
+            float(info.profit), self._deals[0], self._deals[1], login, number("margin_free"), used,
+            number("margin_level") if used else None, None if orders is None else len(orders),
+            {0: "Demo", 1: "Contest", 2: "Real"}.get(getattr(info, "trade_mode", None), ""),
+            str(getattr(info, "server", "") or ""),
         )
         self._record_history(now, self._account)
 
@@ -500,6 +558,22 @@ class Mt5Source:
                 log.debug(f"Equity history not saved: {exc}")
 
 
+def matching_symbols(instrument: Instrument, names: List[str]) -> List[str]:
+    roots = [a.lower() for a in instrument.aliases]
+    return sorted((n for n in names if any(n.lower().startswith(r) for r in roots)), key=lambda n: (len(n), n))[:30]
+
+
+def _specs(info: Any) -> tuple:
+    """(volume min, max, step, contract size, trade mode); None where the broker does not say."""
+    def number(name: str) -> Optional[float]:
+        value = getattr(info, name, None)
+        return None if value is None else float(value)
+
+    mode = {0: "Disabled", 1: "Buy only", 2: "Sell only", 3: "Close only", 4: "Full trading"}.get(
+        getattr(info, "trade_mode", None))
+    return number("volume_min"), number("volume_max"), number("volume_step"), number("trade_contract_size"), mode
+
+
 class SimSource:
     """Made-up prices and demo positions. Touches no file, broker or network."""
 
@@ -524,6 +598,12 @@ class SimSource:
 
     def disconnect(self, engine_alive: bool = False) -> None:
         pass
+
+    def discover(self, key: str) -> List[str]:
+        return [key, f"{key}.s"]
+
+    def check_symbol(self, name: str) -> Optional[str]:
+        return None
 
     def _walk(self, end: float, step: float, count: int) -> List[float]:
         values = [end]
@@ -560,7 +640,8 @@ class SimSource:
             quotes.append(Quote(
                 key, instrument.name, key, LIVE_TICK, price, round(price + spread, digits), digits, spread,
                 100.0 * (price - self._previous[key]) / self._previous[key], max(day), min(day), now,
-                1 if price >= last else -1, tuple(self._spark[key]),
+                1 if price >= last else -1, tuple(self._spark[key]), 0.01, 50.0, 0.01,
+                100.0 if key == "XAUUSD" else 1.0, "Full trading",
             ))
         cache = self._candles.get((chart_key, timeframe))
         if cache is None:
@@ -623,6 +704,16 @@ class MarketWorker:
                 self.source.disconnect(self._engine_alive())
                 self.source = source
                 self.snapshot = MarketSnapshot()
+
+        self.submit(run)
+
+    def ask(self, work: Callable[[Any], Any], done: Callable[[Any, Optional[str]], None]) -> None:
+        """Run a read-only question on the data thread; done(result, error) is called from it."""
+        def run() -> None:
+            try:
+                done(work(self.source), None)
+            except Exception as exc:
+                done(None, str(exc))
 
         self.submit(run)
 

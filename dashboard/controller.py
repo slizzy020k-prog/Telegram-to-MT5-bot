@@ -8,15 +8,19 @@ from __future__ import annotations
 
 import logging
 import queue
+import sys
 import threading
+import time
 from typing import Any, Callable, Dict, Optional
 
 import entry_gate
 from dashboard import market as md, models as m
 from dashboard.live_backend import LiveBackend
+from dashboard.channels import ChannelStats, channel_stats
 from dashboard.log_bridge import LogBridge
-from dashboard.settings_store import SettingsStore
+from dashboard.settings_store import SettingsStore, parse_channels
 from dashboard.sim_backend import SimBackend
+from dashboard.telegram_service import ChannelInfo, TelegramService
 
 log = logging.getLogger("copier.dashboard")
 
@@ -24,8 +28,11 @@ log = logging.getLogger("copier.dashboard")
 class CopierController:
     def __init__(self, store: Optional[SettingsStore] = None, simulation: bool = False,
                  live_backend: Optional[Any] = None, refresh_seconds: float = 1.0,
-                 market_source: Optional[Any] = None):
+                 market_source: Optional[Any] = None, telegram: Optional[TelegramService] = None):
         self.store = store or SettingsStore()
+        self.restart_required = False
+        self.results: Dict[str, Any] = {}  # answers to read-only questions, for the screens
+        self._stats: tuple = (0.0, {})
         self.logs = LogBridge()
         self.events: "queue.Queue[tuple]" = queue.Queue()
         self._live = live_backend or LiveBackend(self.store, self.logs)
@@ -34,6 +41,9 @@ class CopierController:
         self._commands: "queue.Queue[Optional[Callable[[], None]]]" = queue.Queue()
         self._refresh = refresh_seconds
         self._snapshot = self._backend.snapshot()
+        self.telegram = telegram or TelegramService(
+            self.store, engine_client=lambda: getattr(self._live, "telegram_client", lambda: None)(),
+            engine_alive=lambda: self._live.alive)
         self._worker = threading.Thread(target=self._work, name="copier-controller", daemon=True)
         self._worker.start()
         self._market_live = market_source or md.Mt5Source(data_dir=self.store.data_dir, on_attach=self.logs.attach)
@@ -66,7 +76,15 @@ class CopierController:
         return self._backend is self._sim
 
     def start_engine(self) -> None:
-        self._submit(lambda: self._backend.start())
+        def run() -> None:
+            if not self.simulation:
+                if self.restart_required:
+                    raise RuntimeError("Settings changed since they were loaded. Close and reopen the app first.")
+                if self.telegram.busy:
+                    raise RuntimeError("Finish or cancel the Telegram sign-in first.")
+            self._backend.start()
+
+        self._submit(run)
 
     def stop_engine(self) -> None:
         self._submit(lambda: self._backend.stop())
@@ -91,12 +109,137 @@ class CopierController:
             if errors:
                 self.events.put(("error", "\n".join(errors)))
             elif saved:
-                log.warning(f"Settings saved to .env: {', '.join(saved)}")
-                self.events.put(("info", "Saved. Close and reopen the app for changes to take effect."))
+                self._saved(saved)
             else:
                 self.events.put(("info", "Nothing changed."))
 
         self._submit(run)
+
+    def _saved(self, keys) -> None:
+        log.warning(f"Settings saved to .env: {', '.join(keys)}")
+        if "config" in sys.modules:  # already loaded, so the old values stay until restart
+            self.restart_required = True
+        self.events.put(("info", "Saved. Close and reopen the app for changes to take effect."))
+
+    def save_setup(self, changes: Dict[str, str]) -> None:
+        values = dict(changes)
+
+        def run() -> None:
+            self._need_real("Connection settings are not saved in Simulation mode.")
+            saved, errors = self.store.save_setup(values)
+            if errors:
+                self.events.put(("error", "\n".join(errors)))
+            elif saved:
+                self._saved(saved)
+            else:
+                self.events.put(("info", "Nothing changed."))
+
+        self._submit(run)
+
+    def _need_real(self, message: str) -> None:
+        if self.simulation:
+            raise RuntimeError(message)
+
+    # -- channels -------------------------------------------------------------
+    def channel_ids(self) -> list:
+        if self.simulation:
+            return [c.chat_id for c in self._snapshot.channels]
+        return self.store.channel_ids()
+
+    def channel_info(self, chat_id: str) -> ChannelInfo:
+        if self.simulation:
+            names = {c.chat_id: c.name for c in self._snapshot.channels}
+            return ChannelInfo(names.get(chat_id, ""), True, "Simulated channel")
+        return self.telegram.channels.get(chat_id, ChannelInfo())
+
+    def channel_stats(self) -> Dict[str, ChannelStats]:
+        if self.simulation:
+            return self._sim.channel_stats()
+        ids = tuple(self.channel_ids())
+        stamp, cached = self._stats
+        if time.monotonic() - stamp > 3 or tuple(cached) != ids:
+            self._stats = (time.monotonic(), channel_stats(self.store, ids))
+        return self._stats[1]
+
+    def channel_enabled(self, chat_id: str) -> bool:
+        if self.simulation:
+            return chat_id not in self._sim.disabled
+        return entry_gate.is_chat_enabled(chat_id)
+
+    def refresh_channels(self) -> None:
+        if not self.simulation:
+            self.telegram.refresh_channels(self.channel_ids())
+
+    def add_channel(self, text: str) -> None:
+        def run() -> None:
+            added = parse_channels(text)
+            if len(added) != 1:
+                raise RuntimeError("Enter one channel ID or @username.")
+            if self.simulation:
+                self._sim.add_channel(added[0])
+                return
+            current = self.store.channel_ids()
+            if entry_gate.chat_key(added[0]) in {entry_gate.chat_key(c) for c in current}:
+                raise RuntimeError("That channel is already in the list.")
+            if current == ["-1001234567890"]:
+                current = []
+            saved, errors = self.store.save_setup({"CHANNEL_IDS": ",".join([*current, added[0]])})
+            if errors:
+                raise RuntimeError("\n".join(errors))
+            if saved:
+                self._saved(saved)
+
+        self._submit(run)
+
+    def remove_channel(self, chat_id: str) -> None:
+        def run() -> None:
+            if self.simulation:
+                self._sim.remove_channel(chat_id)
+                return
+            current = self.store.channel_ids()
+            left = [c for c in current if c != chat_id]
+            if not left:
+                raise RuntimeError("Keep at least one channel. Add the new one first, or disable this one.")
+            if channel_stats(self.store, [chat_id])[chat_id].open_records:
+                raise RuntimeError("This channel still has open trades or pending orders. Disable it instead, and "
+                                   "remove it after they close.")
+            saved, errors = self.store.save_setup({"CHANNEL_IDS": ",".join(left)})
+            if errors:
+                raise RuntimeError("\n".join(errors))
+            if saved:
+                self._saved(saved)
+
+        self._submit(run)
+
+    # -- read-only broker questions --------------------------------------------
+    def validate_symbol(self, key: str, name: str) -> None:
+        def done(result, error) -> None:
+            self.results[f"symbol:{key}"] = (time.time(), error or result or f"{name} is available.",
+                                             not (error or result))
+
+        self.market.ask(lambda source: source.check_symbol(name), done)
+
+    def discover_symbols(self, key: str) -> None:
+        def done(result, error) -> None:
+            self.results[f"discover:{key}"] = (time.time(), tuple(result or ()), error)
+
+        self.market.ask(lambda source: source.discover(key), done)
+
+    def test_mt5(self) -> None:
+        """Attach read-only, then run the engine's own preflight and report it."""
+        self.connect_mt5()
+
+        def work(source) -> str:
+            if self.simulation:
+                return "Simulation: no broker is contacted."
+            if not source.connected:
+                raise RuntimeError(source.error or "MT5 is not connected.")
+            return source.preflight()
+
+        def done(result, error) -> None:
+            self.results["mt5"] = (time.time(), error or result, not error and result.startswith(("Passed", "Simul")))
+
+        self.market.ask(work, done)
 
     def simulate_signal(self) -> None:
         self._submit(lambda: self._backend.simulate_signal())
@@ -121,6 +264,8 @@ class CopierController:
         """Ask the engine to stop (positions and pending orders are left untouched) and end the worker."""
         self._submit(lambda: self._live.stop())
         self._commands.put(None)
+        if self.telegram.busy:
+            self.telegram.cancel()
 
     def close_market(self) -> None:
         """Call after the engine has stopped."""

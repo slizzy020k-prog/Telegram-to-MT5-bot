@@ -39,6 +39,15 @@ class LiveBackend:
         self._last: Optional[m.Snapshot] = None
         entry_gate.set_disabled_chats(store.disabled_channels())
 
+    def telegram_client(self):
+        """(client, loop) of the running, connected engine, else None."""
+        engine, loop = self._engine, self._loop
+        client = getattr(engine, "telethon_client", None)
+        if self.alive and loop is not None and client is not None and client.is_connected() \
+                and getattr(engine, "_listening", False):
+            return client, loop
+        return None
+
     # -- commands ---------------------------------------------------------
     @property
     def alive(self) -> bool:
@@ -308,4 +317,4 @@ def _parse_time(value: Any) -> float:
 def _running_keys():
     from dashboard.settings_store import FIELDS
 
-    return tuple(FIELDS) + ("MAGIC_NUMBER",)
+    return tuple(FIELDS) + ("MAGIC_NUMBER", "CHANNEL_IDS")

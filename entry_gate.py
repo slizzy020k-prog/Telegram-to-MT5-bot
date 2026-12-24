@@ -69,6 +69,22 @@ def set_disabled_chats(chat_ids: Iterable[Any]) -> None:
         _disabled = frozenset(chat_key(c) for c in chat_ids)
 
 
+def load_disabled_file(path: Any) -> None:
+    """Apply the dashboard's channel switches, so every way of starting the copier enforces them."""
+    try:
+        with open(str(path), encoding="utf-8") as handle:
+            disabled = json.load(handle).get("disabled_channels")
+        if disabled is None:
+            return
+        if not isinstance(disabled, list):
+            raise ValueError("disabled_channels is not a list")
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, AttributeError) as exc:
+        raise RuntimeError(f"Cannot read {path}; fix or delete it before starting: {exc}") from exc
+    set_disabled_chats(disabled)
+
+
 def is_chat_enabled(chat_id: Any) -> bool:
     return chat_id is None or chat_key(chat_id) not in _disabled
 

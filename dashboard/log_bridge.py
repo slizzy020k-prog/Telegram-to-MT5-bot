@@ -7,6 +7,8 @@ import threading
 from collections import deque
 from typing import Deque, List, Tuple
 
+from dashboard.redact import redact
+
 LogEntry = Tuple[int, float, str, str]  # sequence, timestamp, level, message
 _SUCCESS_MARKERS = ("successfully", "Opened Market", "Placed Limit", "Placed Stop", "is LIVE")
 
@@ -21,7 +23,7 @@ class LogBridge(logging.Handler):
     def add(self, level: str, message: str, created: float) -> None:
         with self._guard:
             self._seq += 1
-            self._entries.append((self._seq, created, level, message))
+            self._entries.append((self._seq, created, level, redact(message)))
 
     def emit(self, record: logging.LogRecord) -> None:
         try:

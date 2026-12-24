@@ -8,6 +8,7 @@ from dataclasses import replace
 from typing import List
 
 from dashboard import models as m
+from dashboard.channels import ChannelStats
 from dashboard.log_bridge import LogBridge
 
 _CHANNELS = (("SIM-1", "Simulated Gold Channel"), ("SIM-2", "Simulated Crypto Channel"))
@@ -22,6 +23,7 @@ class SimBackend:
         self.running = False
         self.paused = False
         self.disabled: set = set()
+        self.channels: List[tuple] = list(_CHANNELS)
         self.rows: List[m.SignalRow] = []
         self.balance = 10_000.0
         self.realized = 0.0
@@ -45,6 +47,24 @@ class SimBackend:
     def set_channel(self, chat_id: str, enabled: bool) -> None:
         (self.disabled.discard if enabled else self.disabled.add)(chat_id)
         self._log("INFO", f"Channel {chat_id} {'enabled' if enabled else 'disabled'}.")
+
+    def add_channel(self, chat_id: str) -> None:
+        if chat_id not in dict(self.channels):
+            self.channels.append((chat_id, "Simulated channel " + chat_id))
+
+    def remove_channel(self, chat_id: str) -> None:
+        self.channels = [c for c in self.channels if c[0] != chat_id]
+
+    def channel_stats(self):
+        result = {}
+        for chat_id, name in self.channels:
+            rows = [r for r in list(self.rows) if r.channel == name]
+            result[chat_id] = ChannelStats(
+                max((r.time for r in rows), default=None), len(rows),
+                sum(r.status not in ("SKIPPED", "FAILED") for r in rows),
+                sum(r.status in ("SKIPPED", "FAILED") for r in rows),
+                sum(r.status in ("FILLED", "TP1 HIT", "SL → BE") for r in rows), 0, None, "SIM")
+        return result
 
     def simulate_signal(self) -> None:
         if not self.running:
@@ -91,6 +111,6 @@ class SimBackend:
             open_pl=round(3.5 * len(open_rows), 2), active_trades=len(open_rows),
             received=self.received, executed=self.executed, failed=self.failed,
             signals=tuple(self.rows),
-            channels=tuple(m.Channel(c, n, c not in self.disabled) for c, n in _CHANNELS),
+            channels=tuple(m.Channel(c, n, c not in self.disabled) for c, n in self.channels),
             detail="All figures on this screen are made up for testing.",
         )
