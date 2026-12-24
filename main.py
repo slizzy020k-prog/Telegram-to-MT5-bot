@@ -144,7 +144,7 @@ from parser import (
 import audit
 import entry_gate
 import tcfx_channel
-from mt5_executor import MT5Executor
+from mt5_executor import MT5Executor, keep_stored_levels
 from state_manager import StateManager, _chat_ids_match
 from trade_ledger import TradeLedger
 from startup_checks import (
@@ -5430,6 +5430,16 @@ async def _apply_adjust_or_trail_unlocked(
     )
 
 
+def _tightest_stored_stop(signal: Dict[str, Any], direction: str) -> Optional[float]:
+    """The most protective stop this signal has had: highest for a buy, lowest for a sell."""
+    values = [signal.get("sl"), signal.get("runner_sl_floor")]
+    values += [layer.get("sl") for layer in (signal.get("layers") or {}).values() if isinstance(layer, dict)]
+    stops = [float(v) for v in values if isinstance(v, (int, float)) and v > 0]
+    if not stops:
+        return signal.get("sl")
+    return max(stops) if str(direction).upper() == "BUY" else min(stops)
+
+
 async def _handle_trade_management_action(
     msg_id: Any,
     chat_id: Optional[int | str],
@@ -5570,12 +5580,7 @@ async def _handle_trade_management_action(
             or target_signal.get("runner_ticket")
         )
         is_closed_state = curr_st in ("CLOSED", "FULL_CLOSED", "CANCELLED")
-        if tcfx_channel.is_channel(target_chat_id if target_chat_id is not None else chat_id):
-            if curr_st in ("CLOSED", "FULL_CLOSED", "INVALIDATED_TP1", "ABORTED_PRICE_GUARD"):
-                logger.info(f"Signal {target_msg_id} is completed (status={curr_st}); it is not reactivated.")
-                tcfx_channel.record(decision="Not reactivated", reason="the signal is already completed")
-                return
-            tcfx_channel.use_low_lot(target_signal.get("raw_text") or "")
+        from_tcfx = tcfx_channel.is_channel(target_chat_id if target_chat_id is not None else chat_id)
         if (
             curr_st in ("ACTIVE", "RUNNER_ACTIVE", "BE_APPLIED", "PARTIAL_CLOSED", "OPEN", "PARTIAL_FILLED")
             or (not is_closed_state and has_live_tkts)
@@ -5587,8 +5592,22 @@ async def _handle_trade_management_action(
             )
             return
 
+        # A finished signal is never reopened, on any channel.
+        if (curr_st in ("CLOSED", "FULL_CLOSED", "INVALIDATED_TP1", "ABORTED_PRICE_GUARD")
+                or target_signal.get("tp1_reached")):
+            logger.info(f"Signal {target_msg_id} is completed (status={curr_st}); it is not reactivated.")
+            if from_tcfx:
+                tcfx_channel.record(decision="Not reactivated", reason="the signal is already completed")
+            await notify_saved_messages(
+                f"⚠️ Reactivation rejected for Msg ID {target_msg_id}: the signal is already completed. "
+                "Send a new signal to trade it again."
+            )
+            return
+        if from_tcfx:
+            tcfx_channel.use_low_lot(target_signal.get("raw_text") or "")
+
         raw_tp1 = target_signal.get("raw_tp1")
-        sl = target_signal.get("sl")
+        sl = _tightest_stored_stop(target_signal, direction)
         zone_dict = target_signal.get("zone")
         single_px = target_signal.get("single_price")
         is_stop = bool(target_signal.get("is_stop_order", False))
@@ -5598,6 +5617,14 @@ async def _handle_trade_management_action(
             if isinstance(zone_dict, dict)
             else None
         )
+
+        # A stop already moved past the entry cannot go on a new order, and it is not loosened to fit.
+        entry_px = (zone.bottom if direction == "BUY" else zone.top) if zone else single_px
+        if sl and entry_px is not None and (float(entry_px) - sl) * (1 if direction == "BUY" else -1) <= 0:
+            reason = f"the stop has already moved to {sl}, past the entry {entry_px}"
+            logger.warning(f"Reactivation skipped: {reason}")
+            await notify_saved_messages(f"⚠️ Reactivation rejected for Msg ID {target_msg_id}: {reason}")
+            return
 
         if executor.get_daily_drawdown_status().get("pause_new_signals"):
             await check_and_enforce_daily_drawdown()
@@ -5633,53 +5660,54 @@ async def _handle_trade_management_action(
             return
 
         tp_levels = _resolve_signal_tps_dict(target_signal)
-        if zone:
-            mk_tkts, pd_tkts, layers_data = await _mt5_call(
-                executor.execute_4layer_zone,
-                symbol=symbol,
-                direction=direction,
-                zone=zone,
-                sl=sl,
-                final_tp=target_signal.get("final_tp"),
-                raw_tp1=raw_tp1,
-                raw_tp2=target_signal.get("raw_tp2"),
-                raw_tp3=target_signal.get("raw_tp3"),
-                raw_tp4=target_signal.get("raw_tp4"),
-                raw_tp5=target_signal.get("raw_tp5"),
-                tp_levels=tp_levels or None,
-            )
-        elif single_px is not None:
-            mk_tkts, pd_tkts, layers_data = await _mt5_call(
-                executor.execute_4layer_single_price,
-                symbol=symbol,
-                direction=direction,
-                price=float(single_px),
-                sl=sl,
-                final_tp=target_signal.get("final_tp"),
-                raw_tp1=raw_tp1,
-                raw_tp2=target_signal.get("raw_tp2"),
-                raw_tp3=target_signal.get("raw_tp3"),
-                raw_tp4=target_signal.get("raw_tp4"),
-                raw_tp5=target_signal.get("raw_tp5"),
-                tp_levels=tp_levels or None,
-                order_intent=intent,
-                is_stop_order=is_stop,
-            )
-        else:
-            mk_tkts, pd_tkts, layers_data = await _mt5_call(
-                executor.execute_4layer_market,
-                symbol=symbol,
-                direction=direction,
-                sl=sl,
-                final_tp=target_signal.get("final_tp"),
-                raw_tp1=raw_tp1,
-                raw_tp2=target_signal.get("raw_tp2"),
-                raw_tp3=target_signal.get("raw_tp3"),
-                raw_tp4=target_signal.get("raw_tp4"),
-                raw_tp5=target_signal.get("raw_tp5"),
-                tp_levels=tp_levels or None,
-                max_layers=1 if STAGED_MARKET_ENTRY else None,  # market layers share one price
-            )
+        with keep_stored_levels():
+            if zone:
+                mk_tkts, pd_tkts, layers_data = await _mt5_call(
+                    executor.execute_4layer_zone,
+                    symbol=symbol,
+                    direction=direction,
+                    zone=zone,
+                    sl=sl,
+                    final_tp=target_signal.get("final_tp"),
+                    raw_tp1=raw_tp1,
+                    raw_tp2=target_signal.get("raw_tp2"),
+                    raw_tp3=target_signal.get("raw_tp3"),
+                    raw_tp4=target_signal.get("raw_tp4"),
+                    raw_tp5=target_signal.get("raw_tp5"),
+                    tp_levels=tp_levels or None,
+                )
+            elif single_px is not None:
+                mk_tkts, pd_tkts, layers_data = await _mt5_call(
+                    executor.execute_4layer_single_price,
+                    symbol=symbol,
+                    direction=direction,
+                    price=float(single_px),
+                    sl=sl,
+                    final_tp=target_signal.get("final_tp"),
+                    raw_tp1=raw_tp1,
+                    raw_tp2=target_signal.get("raw_tp2"),
+                    raw_tp3=target_signal.get("raw_tp3"),
+                    raw_tp4=target_signal.get("raw_tp4"),
+                    raw_tp5=target_signal.get("raw_tp5"),
+                    tp_levels=tp_levels or None,
+                    order_intent=intent,
+                    is_stop_order=is_stop,
+                )
+            else:
+                mk_tkts, pd_tkts, layers_data = await _mt5_call(
+                    executor.execute_4layer_market,
+                    symbol=symbol,
+                    direction=direction,
+                    sl=sl,
+                    final_tp=target_signal.get("final_tp"),
+                    raw_tp1=raw_tp1,
+                    raw_tp2=target_signal.get("raw_tp2"),
+                    raw_tp3=target_signal.get("raw_tp3"),
+                    raw_tp4=target_signal.get("raw_tp4"),
+                    raw_tp5=target_signal.get("raw_tp5"),
+                    tp_levels=tp_levels or None,
+                    max_layers=1 if STAGED_MARKET_ENTRY else None,  # market layers share one price
+                )
 
         if not mk_tkts and not pd_tkts:
             err_reason = getattr(executor, "last_error", None) or "Broker rejected reactivation order(s)"

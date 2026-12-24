@@ -298,16 +298,14 @@ async def test_end_to_end_event_handlers(tmp_path):
     # Close trade
     main.state_mgr.update_signal(1003, {"status": "CLOSED"})
 
-    # 5. Reply "Active" to reactivate the closed trade
+    # 5. Reply "Active" on the closed trade: a completed signal stays closed
     reactivate_reply = MockTelethonEvent(
         msg_id=1005,
         text="Active",
         reply_to_msg_id=1003,
     )
     await handle_new_message(reactivate_reply)
-    sig_a_reactivated = main.state_mgr.get_signal(1003)
-    assert sig_a_reactivated["status"] == "ACTIVE"
-    assert len(sig_a_reactivated["market_tickets"]) + len(sig_a_reactivated["pending_tickets"]) == 4
+    assert main.state_mgr.get_signal(1003)["status"] == "CLOSED"
 
     # 6. Concurrent Second Signal: Must execute immediately even with trade 1003 still active
     scen_second_evt = MockTelethonEvent(
@@ -318,7 +316,7 @@ async def test_end_to_end_event_handlers(tmp_path):
     sig_second = main.state_mgr.get_signal(1006)
     assert sig_second is not None
     assert sig_second["status"] == "ACTIVE"
-    assert main.state_mgr.count_open_signals() == 2  # Both active concurrently!
+    assert main.state_mgr.count_open_signals() == 1  # the closed trade stays closed  # Both active concurrently!
 
     # 7. Saved Messages Status Command: /status
     from main import handle_saved_messages_command

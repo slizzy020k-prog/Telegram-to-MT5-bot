@@ -391,6 +391,9 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 ### Stacked entries
 A range narrower than 5 pips (for example `3700 (3699.75)`) is one price and gets one order. A range edited down to one price keeps one resting order.
 
+### "Active" replies
+On every channel, a completed signal (closed, or TP1 already reached) is never reopened. A cancelled signal that has not completed can be placed again with its stored stop and targets: the stop is never rescaled or loosened. If the stop has already moved past the entry, nothing is placed.
+
 ### Trading Central FX | Elite VIP
 Add `-1002439412709` to `CHANNEL_IDS`. Rules for this channel only:
 * Limit orders only, at the stated price. A price the market has already passed is skipped.
@@ -399,7 +402,6 @@ Add `-1002439412709` to `CHANNEL_IDS`. Rules for this channel only:
 * Bracketed alternative prices are not used unless `TCFX_PRICE_SELECTION=ALTERNATIVE`.
 * `LOW LOTSIZE` is flagged; automatic lot sizing and the cap decide the size. If `TCFX_LOW_LOT_MULTIPLIER` is set, volume is reduced by it (skipped if that falls below the broker's minimum); it never raises a size above the cap.
 * The message's SL and targets are kept at entry (`FALLBACK_ONLY`), whatever `DYNAMIC_SLTP_MODE` is set to for other channels; only the usual small take-profit front-run applies. Breakeven, trailing and target lifting still manage the trade afterwards.
-* A completed signal (closed, or TP1 reached before entry) is not reopened by an "Active" reply.
 * Strategy Lab applies these rules to signal-file rows whose `provider` is `Trading Central FX` or the channel ID (lot caps are not modelled there).
 
 ### Connecting to MT5
