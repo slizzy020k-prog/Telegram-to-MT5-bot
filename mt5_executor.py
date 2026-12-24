@@ -12,6 +12,8 @@ from typing import Any, Deque, Dict, List, Optional, Sequence, Set, Tuple
 
 import MetaTrader5 as mt5
 
+import entry_gate
+
 import config as _config
 from config import (
     ADAPTIVE_SPREAD_CEILING_DOLLARS,
@@ -1566,6 +1568,14 @@ class MT5Executor:
         done_code = _mt5_const("TRADE_RETCODE_DONE", 10009)
         placed_code = _mt5_const("TRADE_RETCODE_PLACED", 10008)
         invalid_fill_code = _mt5_const("TRADE_RETCODE_INVALID_FILL", 10030)
+
+        # Single choke point for new exposure: closes always carry a "position".
+        if request.get("position") is None:
+            blocked = entry_gate.block_reason()
+            if blocked:
+                self.last_error = f"New order not sent: {blocked}"
+                logger.warning(self.last_error)
+                return False, None
 
         if self.dry_run:
             dummy_ticket = random.randint(100000, 999999)

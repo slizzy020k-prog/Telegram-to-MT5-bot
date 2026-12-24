@@ -2,13 +2,30 @@ import json
 import logging
 import math
 import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from dotenv import load_dotenv
 
 # Base directory of the project
-BASE_DIR = Path(__file__).resolve().parent
+def _resolve_base_dir() -> Path:
+    """Folder for .env, session, state, ledger and logs.
+
+    COPIER_DATA_DIR wins; a packaged .exe uses %LOCALAPPDATA% (its own folder is
+    temporary/read-only); otherwise the project folder, as before.
+    """
+    override = os.environ.get("COPIER_DATA_DIR", "").strip()
+    if not override and getattr(sys, "frozen", False):
+        override = str(Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "TelegramMT5Copier")
+    if override:
+        path = Path(override).expanduser().resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    return Path(__file__).resolve().parent
+
+
+BASE_DIR = _resolve_base_dir()
 
 # Load .env file if it exists (does not overwrite pre-set environment variables)
 load_dotenv(BASE_DIR / ".env")

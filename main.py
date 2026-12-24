@@ -10,7 +10,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional, Dict, Any, List, Tuple, Callable
+from typing import Optional, Dict, Any, List, Tuple, Callable, Sequence
 
 from telethon import TelegramClient, events
 
@@ -136,6 +136,7 @@ from parser import (
     gate_3_classify_trade_management,
     derive_tp_levels,
 )
+import entry_gate
 from mt5_executor import MT5Executor
 from state_manager import StateManager, _chat_ids_match
 from trade_ledger import TradeLedger
@@ -3476,7 +3477,8 @@ async def run_reconnect_catchup(reason: str = "startup") -> Dict[str, int]:
 
         for chat_id in dedup_channels:
             if is_us30_channel(chat_id, US30_CHANNEL_IDS):
-                await sync_us30_channel_startup(chat_id)
+                with entry_gate.from_chat(chat_id):
+                    await sync_us30_channel_startup(chat_id)
                 continue
             summary["channels"] += 1
             last_seen_id = state_mgr.get_last_seen_msg_id(chat_id)
@@ -6127,6 +6129,13 @@ async def _handle_new_message_unlocked(event: Any) -> Optional[Tuple[Optional[st
     if parsed.event_type == "NEW_SIGNAL" or parsed.is_entry:
         symbol = parsed.symbol or DEFAULT_SYMBOL
         direction = parsed.direction
+        blocked = entry_gate.block_reason(chat_id)
+        if blocked is None and entry_gate.was_skipped(chat_id, msg_id):
+            blocked = "it was skipped earlier while entries were blocked"
+        entry_gate.record_signal(chat_id, msg_id, symbol, direction, skipped=blocked)
+        if blocked:
+            logger.warning(f"Signal {msg_id} in chat {chat_id} not executed: {blocked}")
+            return None
         sl = parsed.sl if parsed.sl_valid else None
         final_tp = parsed.final_tp
         zone = parsed.zone
@@ -6435,11 +6444,13 @@ async def handle_new_message(event: Any) -> None:
         return
     chat_id = _safe_chat_id(event)
     if is_us30_channel(chat_id, getattr(config, "US30_CHANNEL_IDS", US30_CHANNEL_IDS)):
-        await handle_us30_channel_message(event)
+        with entry_gate.from_chat(chat_id):
+            await handle_us30_channel_message(event)
         return
     pending_notify: Optional[Tuple[Optional[str], bool]] = None
     async with _get_signal_lock(chat_id, msg.id):
-        pending_notify = await _handle_new_message_unlocked(event)
+        with entry_gate.from_chat(chat_id):
+            pending_notify = await _handle_new_message_unlocked(event)
     if pending_notify:
         alert_text, refresh_hud = pending_notify
         if alert_text:
@@ -7426,6 +7437,10 @@ async def _handle_message_edited_unlocked(event: Any) -> Optional[Tuple[Optional
                     l_data["tp"] = l_tp_target
                     l_data["tp_stage"] = "TP1"
                 continue
+            if entry_gate.block_reason():
+                # A replacement would be refused, so keep the resting order.
+                logger.warning(f"Kept pending #{t} unchanged: {entry_gate.block_reason()}")
+                continue
             cancelled_ok = await _mt5_call(executor.cancel_pending_order, t)
             if cancelled_ok:
                 if t in pending_tickets:
@@ -7834,7 +7849,8 @@ async def handle_message_edited(event: Any) -> None:
         return
     pending_notify: Optional[Tuple[Optional[str], bool]] = None
     async with _get_signal_lock(chat_id, msg.id):
-        pending_notify = await _handle_message_edited_unlocked(event)
+        with entry_gate.from_chat(chat_id):
+            pending_notify = await _handle_message_edited_unlocked(event)
     if pending_notify:
         alert_text, refresh_hud = pending_notify
         if alert_text:
@@ -9788,8 +9804,44 @@ async def handle_saved_messages_command(event: Any) -> None:
 # MAIN APPLICATION LIFECYCLE
 # ---------------------------------------------------------------------------
 
-async def main() -> None:
+_engine_task: Optional[asyncio.Task] = None
+_listening: bool = False
+_stop_requested: bool = False
+
+
+class TelegramLoginRequired(RuntimeError):
+    """No authorised Telegram session and no console to log in with."""
+
+
+async def request_stop(drain_timeout: float = 20.0) -> None:
+    """Stop the running engine from its own event loop. Never closes or cancels trades."""
+    global _stop_requested
+    _stop_requested = True
+    deadline = time.monotonic() + drain_timeout
+    loop_key = id(asyncio.get_running_loop())
+    # Let an in-flight signal finish so a placed order is never left unrecorded.
+    while time.monotonic() < deadline and any(
+        k[0] == loop_key and lock.locked() for k, lock in list(_signal_locks.items())
+    ):
+        await asyncio.sleep(0.1)
+    if _listening and telethon_client is not None:
+        await telethon_client.disconnect()
+    elif _engine_task is not None and not _engine_task.done():
+        _engine_task.cancel()
+
+
+def _account_lock_name() -> str:
+    """Same MT5 account + mode = one engine, even across different data folders."""
+    mode = "dry" if DRY_RUN else "live"
+    return f"Local\\XAUUSD_Copier_Account_{config.MT5_LOGIN or 'terminal'}_{mode}"
+
+
+async def main(interactive_login: bool = True) -> None:
     global telethon_client, _daily_loss_locked, _instance_lock, _mt5_connected_state
+    global _engine_task, _listening, _stop_requested
+    _engine_task = asyncio.current_task()
+    _listening = False
+    _stop_requested = False
     lots_str = " / ".join(f"{b:.2f}" for b in BASE_LAYER_LOTS)
     total_base = sum(BASE_LAYER_LOTS) * RISK_LOT_MULTIPLIER
     print("\033[93m\033[1m╔═════════════════════════════════════════════════════════════════════════╗")
@@ -9816,6 +9868,13 @@ async def main() -> None:
             f"Another XAUUSD Copier instance is already running (lock held at {LOCK_FILE_PATH}). "
             f"Exiting with code {DUPLICATE_INSTANCE_EXIT_CODE}."
         )
+        sys.exit(DUPLICATE_INSTANCE_EXIT_CODE)
+
+    account_lock = acquire_single_instance_lock(_account_lock_name())
+    if account_lock is None:
+        logger.error("Another copier is already running for this MT5 account. Exiting.")
+        release_single_instance_lock(_instance_lock)
+        _instance_lock = None
         sys.exit(DUPLICATE_INSTANCE_EXIT_CODE)
 
     unexpected_exit = False
@@ -9960,6 +10019,12 @@ async def main() -> None:
         logger.info("Copier event handlers registered. Starting Telethon client...")
         _disable_windows_console_quickedit()
         _set_windows_keep_awake(True)
+        if not interactive_login:
+            await telethon_client.connect()
+            if not await telethon_client.is_user_authorized():
+                raise TelegramLoginRequired(
+                    "Telegram is not logged in. Run `python auth.py` once, then start the engine again."
+                )
         await telethon_client.start()
         try:
             await telethon_client.get_dialogs(limit=100)
@@ -9971,8 +10036,9 @@ async def main() -> None:
 
         proximity_task = asyncio.create_task(tp1_proximity_watcher_task())
 
+        _listening = True
         await telethon_client.run_until_disconnected()
-        if not (TRADING_HALTED or _daily_loss_terminate_requested or _daily_win_terminate_requested):
+        if not (_stop_requested or TRADING_HALTED or _daily_loss_terminate_requested or _daily_win_terminate_requested):
             unexpected_exit = True
     except KeyboardInterrupt:
         user_interrupt = True
@@ -9998,6 +10064,13 @@ async def main() -> None:
             await _mt5_call(executor.shutdown)
         except Exception as e:
             logger.debug(f"Executor shutdown note: {e}")
+        _listening = False
+        if not interactive_login and telethon_client is not None:
+            try:
+                await telethon_client.disconnect()
+            except Exception as e:
+                logger.debug(f"Telegram disconnect note: {e}")
+        release_single_instance_lock(account_lock)
         release_single_instance_lock(_instance_lock)
         _instance_lock = None
         logger.info("Copier terminated.")

@@ -315,3 +315,34 @@ python check_algo.py       # static algo-trading sanity checks
 - **`AUTOMATION_CHANGELOG.md`** — authoritative version history (v3.6.0 → v3.9.0).
 - **`docs/development/phase0-audit-and-plan.md`** — read-only audit, ranked risks and phased plan.
 - **`ARCHITECTURE_v3.md` / `PARSER_SPEC.md`** — historical specs (partially superseded; noted above).
+
+---
+
+## Desktop Dashboard (Windows)
+
+A dark desktop window over the same copier. `python main.py` / `start_copier.bat` work as before.
+
+```powershell
+pip install -r requirements.txt
+python dashboard_app.py              # opens with the engine stopped; nothing connects until you press Start
+python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram or MT5
+```
+
+* **Log in to Telegram first** with `python auth.py`. The dashboard never prompts for a login code.
+* **Start / Stop.** Starting in live mode asks for confirmation. Stopping or closing never closes positions or cancels pending orders, but they are no longer managed while the engine is off.
+* **Pause parsing / channel switches** block *new* orders only. Closing, breakeven and SL/TP changes keep working. A signal skipped this way is not executed later. Pause resets when the app closes; channel switches are saved in `dashboard_config.json` and are ignored by `python main.py`.
+* **Settings** are written to `.env` (a `.env.bak-*` copy is made first) and apply after restarting the app.
+* **Signals today** counts entries seen since the app opened; the separate US30 channel is not included. Account figures show *Unavailable* in `DRY_RUN` or when MT5 is disconnected.
+
+### Building the `.exe` (on Windows 11)
+
+Install Python 3.12 (64-bit) from python.org, then double-click `build_exe.bat` (or run `build_exe.bat onefile`). It builds with PyInstaller and self-tests the result. Try the one-folder build first.
+
+The `.exe` keeps its files in `%LOCALAPPDATA%\TelegramMT5Copier`. **Before first use**, close any running copier and copy these from your project folder into it: `.env`, `copier_session.session` (or your session name), `signals_state.json`, `trades_ledger.jsonl`, `us30_channel_state.json`. Skipping the state file means open trades are not tracked as before. To use another folder, set the `COPIER_DATA_DIR` environment variable. Never share that folder.
+
+Only one copier can run per MT5 account and mode, so the `.exe` refuses to start its engine while `main.py` is running with the same settings.
+
+### Troubleshooting
+* *Telegram is not logged in*: run `python auth.py`, then copy the new `.session` file as above.
+* *Another copier is already running*: close the other copier window.
+* Details are in `copier.log` in the data folder, and on the System Logs page.

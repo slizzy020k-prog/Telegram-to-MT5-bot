@@ -30,3 +30,9 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+
+# Desktop dashboard preferences and Windows build output
+dashboard_config.json
+build/
+dist/
+.venv-build/

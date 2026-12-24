@@ -2,7 +2,30 @@ modules = ["python-3.12"]
 
 [nix]
 channel = "stable-25_05"
-packages = ["openssl"]
+packages = ["freetype", "lcms2", "libimagequant", "libjpeg", "libtiff", "libwebp", "libxcrypt", "openjpeg", "openssl", "tcl", "tk", "zlib", "python312Packages.tkinter", "xorg.xorgserver", "imagemagick", "xdotool"]
 
 [agent]
 expertMode = true
+
+[workflows]
+runButton = "Project"
+
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Dashboard (simulation)"
+
+[[workflows.workflow]]
+name = "Dashboard (simulation)"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "bash run_dashboard_linux.sh"
+
+[workflows.workflow.metadata]
+outputType = "vnc"
