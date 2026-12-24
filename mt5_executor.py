@@ -1,3 +1,5 @@
+import contextlib
+import contextvars
 import copy
 import functools
 import logging
@@ -637,6 +639,19 @@ def _get_runner_fsm_stage(signal_data: Optional[Dict[str, Any]]) -> int:
     if not in_runner_phase:
         return 0
     return min(4, max(1, cleared_stage, idx_stage))
+
+
+# Set while a signal is reactivated: its stored stop and targets are reused, never rescaled.
+_keep_levels: contextvars.ContextVar = contextvars.ContextVar("keep_stored_levels", default=False)
+
+
+@contextlib.contextmanager
+def keep_stored_levels():
+    token = _keep_levels.set(True)
+    try:
+        yield
+    finally:
+        _keep_levels.reset(token)
 
 
 def _lot_cap_on() -> bool:
@@ -1775,7 +1790,7 @@ class MT5Executor:
         proxy = SimpleNamespace(
             DYNAMIC_ATR_SLTP_ENABLED=_cfg("DYNAMIC_ATR_SLTP_ENABLED", DYNAMIC_ATR_SLTP_ENABLED),
             # Trading Central FX keeps the provider's own stop and targets; other channels use the setting.
-            DYNAMIC_SLTP_MODE=("FALLBACK_ONLY" if tcfx_channel.active()
+            DYNAMIC_SLTP_MODE=("FALLBACK_ONLY" if tcfx_channel.active() or _keep_levels.get()
                                else _cfg("DYNAMIC_SLTP_MODE", DYNAMIC_SLTP_MODE)),
             DYNAMIC_ATR_TIMEFRAME=_cfg("DYNAMIC_ATR_TIMEFRAME", DYNAMIC_ATR_TIMEFRAME),
             DYNAMIC_ATR_PERIOD=_cfg("DYNAMIC_ATR_PERIOD", DYNAMIC_ATR_PERIOD),

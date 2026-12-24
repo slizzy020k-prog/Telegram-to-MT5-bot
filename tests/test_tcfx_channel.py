@@ -271,13 +271,41 @@ async def test_reactivation_respects_pause_and_channel_switch(rig, switch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["CLOSED", "INVALIDATED_TP1"])
-async def test_a_completed_signal_is_not_reopened(rig, status):
+@pytest.mark.parametrize("chat", [CHAT, -1001234567890])
+@pytest.mark.parametrize("done", [{"status": "CLOSED"}, {"status": "FULL_CLOSED"}, {"status": "INVALIDATED_TP1"},
+                                  {"status": "ABORTED_PRICE_GUARD"}, {"status": "CANCELLED", "tp1_reached": True}])
+async def test_a_completed_signal_is_never_reopened(rig, chat, done):
     rig.broker.price("XAUUSD.s", 3680)
-    await cancel_then_reactivate(rig, GOLD_SELL, CHAT)
-    main.state_mgr.update_signal(500, {"status": status}, chat_id=CHAT)
-    await rig.send(502, "Active", chat=CHAT, reply_to=500)
+    await cancel_then_reactivate(rig, "Sell Limit XAUUSD @ 3700\nTP1 3600\nSL 3710", chat)
+    main.state_mgr.update_signal(500, done, chat_id=chat)
+    await rig.send(502, "Active", chat=chat, reply_to=500)
     assert not orders(rig, "XAUUSD.s") and not rig.positions("XAUUSD.s")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["Sell Limit XAUUSD @ 3700\nTP1 3600\nSL 3710",
+                                  "SELL XAUUSD 3695-3700\nTP1 3600\nSL 3710"])
+async def test_adaptive_reactivation_reuses_the_stored_stop(rig, text):
+    rig.broker.price("XAUUSD.s", 3680)
+    await rig.send(500, text)
+    first = {(o.sl, o.tp) for o in orders(rig, "XAUUSD.s")}
+    count = len(orders(rig, "XAUUSD.s"))
+    for n in (1, 2):  # repeatedly: no drift
+        await rig.send(500 + 10 * n, "cancel pending", reply_to=500)
+        await rig.send(501 + 10 * n, "Active", reply_to=500)
+        again = orders(rig, "XAUUSD.s")
+        assert len(again) == count and {o.sl for o in again} == {sl for sl, _ in first}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tightened, placed", [(3705.0, 1), (3699.0, 0)])
+async def test_a_tightened_stop_is_never_loosened(rig, tightened, placed):
+    chat = -1001234567890
+    rig.broker.price("XAUUSD.s", 3680)
+    await cancel_then_reactivate(rig, "Sell Limit XAUUSD @ 3700\nTP1 3600\nSL 3710", chat)
+    main.state_mgr.update_signal(500, {"runner_sl_floor": tightened}, chat_id=chat)
+    await rig.send(502, "Active", reply_to=500)
+    assert [o.sl for o in orders(rig, "XAUUSD.s")] == [tightened] * placed
 
 
 @pytest.mark.parametrize("text, symbol, side, entry, sl, targets, market", FIVE)
