@@ -277,6 +277,9 @@ BE_LAYERS: List[str] = [
     if str(item).strip()
 ] or list(_default_be_layers)
 BE_OFFSET_PIPS: float = _env_float("BE_OFFSET_PIPS", 12.0, min_val=0.0, max_val=50.0)
+# Provider "BE" / "go breakeven" channel messages. Ignored unless switched on; your own
+# Saved Messages breakeven command is not affected.
+CHANNEL_BREAKEVEN_ENABLED: bool = _env_bool("CHANNEL_BREAKEVEN_ENABLED", False)
 
 # Manual /trail, /be, entry proximity & deprecated shortfall compatibility constants
 TP1_LOCK_BUFFER: float = _env_float("TP1_LOCK_BUFFER", 0.50, min_val=0.0, max_val=50.0)

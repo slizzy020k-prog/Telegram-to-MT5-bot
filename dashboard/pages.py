@@ -19,10 +19,12 @@ import customtkinter as ctk
 from PIL import Image, ImageDraw
 
 import audit
+from policy_settings import env_block
 from dashboard import diagnostics as diag, health, market as md, models as m, sysmon, theme as t
 from dashboard.chart import price_text
 from dashboard.neon import NeonButton, mix
 from dashboard.settings_store import FIELDS, RISK_FIELDS, SYMBOL_FIELDS
+from dashboard import risk_views
 from dashboard.telegram_service import CODE_SENT, PASSWORD_NEEDED
 
 SYMBOL_KEYS = {"XAUUSD": "DEFAULT_SYMBOL", "DJ30": "US30_SYMBOL", "BTCUSD": "BTC_SYMBOL",
@@ -153,6 +155,11 @@ class PagesMixin:
         self.slot_remove = [self._page_button("Remove", lambda i=i: self.remove_channel(self._slot_ids[i]),
                                               t.RED, 10) for i in range(CHANNEL_SLOTS)]
 
+        self.risk_view = "Settings"
+        self.risk_tabs = {name: self._page_button(name, lambda n=name: self._show_risk_view(n), size=11)
+                          for name in ("Settings", "Lot cap", "Positions", "Policy")}
+        self.copy_policy_button = self._page_button("Copy settings block", self.copy_policy, t.GREEN)
+
         # Connection & Setup
         store = self.controller.store
         self.setup_vars = {k: ctk.StringVar(value="" if k == "TELEGRAM_API_HASH" else store.get(k)) for k in (
@@ -174,6 +181,11 @@ class PagesMixin:
         self.mt5_connect = button("Connect", self.controller.connect_mt5, t.CYAN)
         self.mt5_disconnect = button("Disconnect", self.controller.disconnect_mt5, t.MAGENTA)
         self.mt5_test = button("Test connection", self.controller.test_mt5, t.VIOLET)
+
+    def copy_policy(self) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(env_block())
+        self.show_toast("Settings block copied. Paste it into your .env, then reopen the copier.")
 
     def _split_lots(self):
         parts = [p.strip() for p in self.risk_vars["BASE_LAYER_LOTS"].get().strip("[]").split(",")]
@@ -442,11 +454,24 @@ class PagesMixin:
             self.controller.validate_symbol(key, name)
 
     # -- risk settings ---------------------------------------------------------
+    def _show_risk_view(self, name: str) -> None:
+        self.risk_view = name
+        self.layout()
+
     def _layout_risk(self, x0, y0, x1, y1):
         c = self.canvas
         self._title(x0, y0, "Risk Settings",
-                    "Saved to .env after a backup, applied after reopening. Nothing changes until you press Save.",
-                    x1 - x0)
+                    "Saved to .env after a backup, applied after reopening. Nothing changes until you press Save."
+                    if self.risk_view == "Settings" else "Read-only. Values come from the running engine.",
+                    x1 - x0 - 460)
+        for i, (name, button) in enumerate(self.risk_tabs.items()):
+            button.configure(solid=name == self.risk_view)
+            button.draw((x1 - (4 - i) * 112, y0 + 2, x1 - (4 - i) * 112 + 106, y0 + 28))
+        if self.risk_view != "Settings":
+            self._risk_area = (x0, y0 + 44, x1, y1)
+            if self.risk_view == "Policy":
+                self.copy_policy_button.draw((x0, y1 - 28, x0 + 220, y1 - 2))
+            return
         top, bottom = y0 + 44, y1 - 38
         half_w, half_h = (x1 - x0 - 12) / 2, (bottom - top - 8) / 2
         boxes = [(x0 + (i % 2) * (half_w + 12), top + (i // 2) * (half_h + 8),
@@ -480,6 +505,9 @@ class PagesMixin:
         self.hint = HINTS.get(key, "")
 
     def _paint_risk(self):
+        if self.risk_view != "Settings":
+            risk_views.paint(self)
+            return
         x, y, right = self._hint_at
         self._region("hint", self.hint, lambda tag: self.canvas.text(x, y, self.hint[: int((right - x) / 5.3)], 10,
                                                                      t.CYAN, anchor="w", tags=tag))

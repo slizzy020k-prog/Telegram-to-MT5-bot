@@ -1,6 +1,6 @@
 """Small instrument facts shared by the parser and the engine. No broker access.
 
-BTCXAU is the only instrument quoted below 500, so price rounding and parsing are decided from that.
+BTCXAU is the only instrument quoted below 1000, so price rounding and parsing are decided from that.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Any, Optional
 BTCXAU_PIP = 0.0001
 US30_TOKENS = ("DJ30", "US30")
 # Prices a BTCXAU signal may carry. The parser works on them multiplied by SCALE.
-BTCXAU_MIN, BTCXAU_MAX = 1.0, 100.0
+BTCXAU_MIN, BTCXAU_MAX = 1.0, 1000.0
 SCALE = 1000.0
 
 BTCXAU_TICKER_RE = re.compile(r"\b(?:BTC\s*/?\s*XAU|BTCXAU)\b", re.IGNORECASE)
@@ -58,7 +58,32 @@ def gold_dollar_scale(symbol: Any) -> float:
 def round_price(value: Any) -> float:
     """Two decimals as before; five for BTCXAU-sized prices."""
     number = float(value)
-    return round(number, 5 if abs(number) < 500.0 else 2)
+    return round(number, 5 if abs(number) < 1000.0 else 2)
+
+
+_OTHER_INSTRUMENT_RE = re.compile(r"\b(?:gold|xau(?:usd)?(?:\.\w+)?|btc(?:usd)?|bitcoin|us30|dj30(?:\.\w+)?|dow)\b", re.IGNORECASE)
+_DECIMAL_PRICE_RE = re.compile(r"(?<![\w.])\d{1,3}\.\d{1,5}(?![\w%]|\.\d)(?!\s*(?:pips?|lots?)\b)", re.IGNORECASE)
+_LARGE_PRICE_RE = re.compile(r"(?<![\w.+])\d{4,}(?:\.\d+)?(?![\w%])(?!\s*(?:pips?|lots?)\b)", re.IGNORECASE)
+
+
+def could_be_btcxau_follow_up(text: str) -> bool:
+    """False when the message names BTCXAU or another instrument, or carries a price BTCXAU cannot have."""
+    return not (mentions_btcxau(text) or _OTHER_INSTRUMENT_RE.search(text or "") or _LARGE_PRICE_RE.search(text or ""))
+
+
+def has_small_decimal_price(text: str) -> bool:
+    return _DECIMAL_PRICE_RE.search(text or "") is not None
+
+
+def fit_layers(lots, remaining: float, vol_min: float, vol_step: float, decimals: int = 2) -> list:
+    """Fill layers in order while their total stays within `remaining`. Rounds down only."""
+    allocation = []
+    for lot in lots:
+        take = int((min(lot, remaining) + vol_step * 1e-7) / vol_step) * vol_step
+        take = round(take, decimals) if lot > 0.0 and take >= vol_min - 1e-9 else 0.0
+        allocation.append(take)
+        remaining = round(remaining - take, 6)
+    return allocation
 
 
 def write_lot_cap_status(status: dict, folder: Optional[Path] = None) -> None:
@@ -70,3 +95,9 @@ def write_lot_cap_status(status: dict, folder: Optional[Path] = None) -> None:
         os.replace(temp, target)
     except (OSError, TypeError, ValueError):
         pass
+
+
+def price_text(value: Any) -> str:
+    """A price distance for messages: two decimals as before, five when it is BTCXAU-sized."""
+    number = float(value or 0.0)
+    return f"{number:.5f}" if 0 < abs(number) < 0.1 else f"{number:.2f}"

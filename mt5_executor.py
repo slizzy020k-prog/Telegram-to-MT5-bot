@@ -20,6 +20,7 @@ import config as _config
 from instruments import (
     BTCXAU_PIP,
     btcxau_trading_enabled,
+    fit_layers,
     gold_dollar_scale,
     is_btcxau,
     is_us30,
@@ -650,6 +651,11 @@ class MT5Executor:
         self._exposure_lock = threading.RLock()
         self._dry_run_ticket_symbols: Dict[int, str] = {}
         self._last_t3_binding_log: Dict[int, tuple] = {}
+        # What the engine last did, for the dashboard (see engine_telemetry).
+        self.position_telemetry: Dict[int, Dict[str, Any]] = {}
+        self.last_cap_decision: Dict[str, Any] = {}
+        self.reserved_lots = 0.0
+        self.last_rejection: Dict[str, Any] = {}
         self._symbol_cache: Dict[str, str] = {}
         self.last_error: Optional[str] = None
         self.last_allocation_warning: Optional[str] = None
@@ -1613,6 +1619,60 @@ class MT5Executor:
         modes.append(ret)
         return modes
 
+    def _required_margin(self, order_type: int, symbol: str, volume: float, price: float) -> Optional[float]:
+        """The broker's own margin figure for one order, or None when it cannot give one."""
+        buys = {_mt5_const("ORDER_TYPE_BUY", 0), _mt5_const("ORDER_TYPE_BUY_LIMIT", 2),
+                _mt5_const("ORDER_TYPE_BUY_STOP", 4)}
+        side = _mt5_const("ORDER_TYPE_BUY", 0) if order_type in buys else _mt5_const("ORDER_TYPE_SELL", 1)
+        try:
+            value = mt5.order_calc_margin(side, symbol, float(volume), float(price))
+        except Exception as exc:
+            logger.warning(f"MT5 margin calculation failed for {symbol}: {exc}")
+            return None
+        if isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+            return float(value)
+        return None
+
+    def _margin_shortfall(self, request: Dict[str, Any]) -> Optional[str]:
+        """Why free margin cannot carry this order plus every pending order, or None when it can.
+
+        Open positions are already reflected in free margin. No extra safety threshold is applied,
+        and the volume is never changed here: an order that does not fit is rejected.
+        """
+        try:
+            account = mt5.account_info()
+            orders = mt5.orders_get()
+        except Exception as exc:
+            return f"margin could not be checked ({type(exc).__name__})"
+        free = getattr(account, "margin_free", None) if account else None
+        if not isinstance(free, numbers.Real) or isinstance(free, bool) or orders is None:
+            return "free margin or pending orders could not be read from MT5"
+        symbol, order_type = request.get("symbol"), _int_num(request.get("type"), 0)
+        needed = self._required_margin(order_type, symbol, request.get("volume"), request.get("price"))
+        if needed is None:
+            return "MT5 could not calculate the required margin"
+        buys = {_mt5_const("ORDER_TYPE_BUY", 0), _mt5_const("ORDER_TYPE_BUY_LIMIT", 2),
+                _mt5_const("ORDER_TYPE_BUY_STOP", 4), _mt5_const("ORDER_TYPE_BUY_STOP_LIMIT", 6)}
+        reserved = 0.0
+        for order in orders:
+            other = str(getattr(order, "symbol", "") or "")
+            other_type = _int_num(getattr(order, "type", -1), -1)
+            # US30 buy and sell stops are one-cancels-the-other: only one side can fill.
+            if is_us30(symbol) and is_us30(other) and (other_type in buys) != (order_type in buys):
+                continue
+            margin = self._required_margin(
+                other_type, other, getattr(order, "volume_current", 0.0), getattr(order, "price_open", 0.0)
+            )
+            if margin is None:
+                return f"MT5 could not calculate the margin reserved by a pending {other} order"
+            reserved += margin
+        if needed + reserved > float(free) + 1e-9:
+            return (
+                f"insufficient free margin: order needs {needed:.2f}, pending orders need {reserved:.2f}, "
+                f"free {float(free):.2f}"
+            )
+        return None
+
     def send_order_with_filling_fallback(self, request: dict) -> Tuple[bool, Any]:
         """Send MT5 order, retrying alternative filling modes on invalid fill error (thread-safe)."""
         done_code = _mt5_const("TRADE_RETCODE_DONE", 10009)
@@ -1644,6 +1704,17 @@ class MT5Executor:
 
             self.last_error = None
             symbol = request.get("symbol") or _cfg("DEFAULT_SYMBOL", DEFAULT_SYMBOL)
+            if request.get("position") is None and request.get("action") in (
+                _mt5_const("TRADE_ACTION_DEAL", 1), _mt5_const("TRADE_ACTION_PENDING", 5)
+            ):
+                shortfall = self._margin_shortfall(request)
+                if shortfall:
+                    self.last_error = f"New order not sent: {shortfall}"
+                    logger.warning(f"Order rejected ({symbol} {request.get('volume')} lots): {shortfall}")
+                    self.last_rejection = {
+                        "at": time.time(), "symbol": symbol, "volume": request.get("volume"), "reason": shortfall,
+                    }
+                    return False, None
             filling_modes = self.get_filling_modes(symbol)
             success_retcodes = (done_code, placed_code)
 
@@ -2505,12 +2576,7 @@ class MT5Executor:
         curr = status.get("currency", "GBP")
         used = self._cap_exposure(None, False)
         remaining = 0.0 if used is None or cap <= 0.0 else max(0.0, round(high_cap - used, 6))
-        allocation: List[float] = []
-        for lot in scaled:
-            take = math.floor((min(lot, remaining) + vol_step * 1e-7) / vol_step) * vol_step
-            take = round(take, dec) if lot > 0.0 and take >= vol_min - 1e-9 else 0.0
-            allocation.append(take)
-            remaining = round(remaining - take, 6)
+        allocation = fit_layers(scaled, remaining, vol_min, vol_step, dec)
         warn = None
         if used is None:
             warn = "Open exposure could not be read from MT5; no new exposure"
@@ -2867,8 +2933,11 @@ class MT5Executor:
         sym_info = self.get_symbol_info(symbol)
         digits = _int_num(getattr(sym_info, "digits", 2), 2) if sym_info else 2
         eff_exclude: List[int] = [_int_num(x, 0) for x in (exclude_tickets or []) if _int_num(x, 0) > 0]
+        # Allotted to this signal and not yet sent to the broker.
+        self.reserved_lots = round(sum(max(0.0, spec[2]) for spec in layer_specs), 2)
 
         for l_name, target_px, l_lot, l_tp in layer_specs:
+            self.reserved_lots = max(0.0, round(self.reserved_lots - max(0.0, l_lot), 2))
             if l_lot <= 0.0:
                 logger.info(f"Skipping {l_name} ({entry_label}): allocated lot is 0.0 (cap enforced).")
                 continue
@@ -4991,6 +5060,10 @@ class MT5Executor:
 
     def _publish_cap_status(self, status: Dict[str, Any], requested: float, allowed: float,
                             used: Optional[float], limit: float, reason: str, symbol: str) -> None:
+        self.last_cap_decision = {
+            "at": time.time(), "symbol": symbol, "requested": requested, "allowed": allowed, "limit": limit,
+            "used": used, "reason": reason,
+        }
         if self.dry_run:
             return
         write_lot_cap_status({
@@ -8839,6 +8912,50 @@ class MT5Executor:
                 f"k={policy.interim_floor_k:.2f} binds={binds}"
             )
 
+    def _note_position(self, ticket, signal_data, layer, direction, entry, price, stop, atr, step, policy) -> None:
+        symbol = signal_data.get("symbol") or _cfg("DEFAULT_SYMBOL", DEFAULT_SYMBOL)
+        pip = self.get_pip_size(symbol)
+        if pip <= 0:
+            return
+        sign = 1.0 if direction == "BUY" else -1.0
+        profit = sign * (price - entry) / pip
+        old = self.position_telemetry.get(ticket, {})
+        if stop and sign * (stop - entry) >= -1e-9:
+            breakeven = "Stop at or beyond entry"
+        elif policy.auto_be_enabled:
+            breakeven = f"Waiting for +{policy.auto_be_pips:g}p"
+        else:
+            breakeven = "Automatic breakeven off"
+        distance = _num(step.get("trail_dist"), 0.0)
+        self.position_telemetry[ticket] = {
+            "seen": time.time(), "ticket": ticket, "symbol": symbol, "direction": direction, "layer": layer,
+            "entry": entry, "price": price, "profit_pips": round(profit, 1), "breakeven": breakeven,
+            "atr": atr, "atr_pips": round(atr / pip, 1), "trail_distance": distance,
+            "trail_pips": round(distance / pip, 1), "stop": stop,
+            "trailing": "Active" if step.get("trail_armed") else "Waiting for activation",
+            "modified_at": old.get("modified_at"), "modified_by": old.get("modified_by"), "reason": "",
+        }
+
+    def _note_reason(self, ticket, reason: str) -> None:
+        if ticket in self.position_telemetry:
+            self.position_telemetry[ticket]["reason"] = reason
+
+    def _note_signal(self, signal_data, reason: str) -> None:
+        for ticket in signal_data.get("market_tickets") or []:
+            entry = self.position_telemetry.setdefault(_int_num(ticket, 0), {
+                "ticket": _int_num(ticket, 0), "symbol": signal_data.get("symbol"),
+                "direction": signal_data.get("direction"),
+            })
+            entry.update(seen=time.time(), reason=reason)
+
+    def _note_modified(self, ticket, stop, entry, direction, source: str) -> None:
+        note = self.position_telemetry.get(ticket)
+        if note is None:
+            return
+        note.update(stop=stop, modified_at=time.time(), modified_by=source, reason="")
+        if (1.0 if direction == "BUY" else -1.0) * (stop - entry) >= -1e-9:
+            note["breakeven"] = "Stop at or beyond entry"
+
     def evaluate_dynamic_atr_engine(
         self,
         signal_data: Dict[str, Any],
@@ -8897,6 +9014,7 @@ class MT5Executor:
         if tick is None:
             tick = self.get_tick(symbol)
         if tick is None or not self.is_valid_live_tick(symbol, tick):
+            self._note_signal(signal_data, "No usable live price; stops left as they are")
             signal_data["spread_spike_paused"] = True
             return {
                 "enabled": True,
@@ -8916,6 +9034,7 @@ class MT5Executor:
         is_spike, _, _ = self.check_spread_spike(symbol, tick)
         signal_data["spread_spike_paused"] = bool(is_spike)
         if is_spike:
+            self._note_signal(signal_data, "Paused: spread spike")
             return {
                 "enabled": True,
                 "paused_by_spread": True,
@@ -8934,6 +9053,7 @@ class MT5Executor:
 
         atr = self.get_atr(symbol, policy.trail_timeframe, policy.atr_period)
         if atr <= 0.0:
+            self._note_signal(signal_data, "No ATR (not enough price history); stops left as they are")
             return {
                 "enabled": True,
                 "paused_by_spread": False,
@@ -9288,6 +9408,9 @@ class MT5Executor:
                         "atr": round(atr, 4),
                     })
 
+            self._note_position(
+                t_int, signal_data, lk, direction, entry_px, live_price, cur_sl, atr, trail_step, policy
+            )
             cand_sl = trail_step.get("candidate_sl")
             if not trail_step.get("should_update") or not cand_sl or cand_sl <= 0.0:
                 continue
@@ -9295,12 +9418,14 @@ class MT5Executor:
             cand_sl_freeze_ok = not self.is_within_freeze_level(symbol, cand_sl, tick=tick, sym_info=sym_info)
             sl_dist_ok = sign * (live_price - float(cand_sl)) >= stops_buffer - 1e-9
             if not (cur_sl_freeze_ok and cand_sl_freeze_ok and sl_dist_ok):
+                self._note_reason(t_int, f"Deferred: {cand_sl} is inside the broker's stop or freeze distance")
                 continue
             # Back off after a broker stops-level rejection. The candidate stop was
             # inside the broker's minimum distance when the broker evaluated it, so
             # the price has to move before the same stop can be accepted; re-sending
             # it every engine cycle only produces retcode-10016 noise.
             if _num(lv.get("_sl_reject_until"), 0.0) > time.time():
+                self._note_reason(t_int, "Waiting to retry after the broker refused the stop")
                 continue
             _before_mod = getattr(self, "last_modify_result", None)
             _mod_ok = self.modify_position_sltp(t_int, sl=cand_sl, tp=None)
@@ -9315,6 +9440,10 @@ class MT5Executor:
                             f"[T3 SL BACKOFF] #{t_int}: the broker refused the stop as too close "
                             f"to the market (stops level); retrying in {backoff:.1f}s."
                         )
+                result = self.last_modify_result or {}
+                self._note_reason(
+                    t_int, f"Rejected by broker: {result.get('comment') or result.get('retcode') or 'no response'}"
+                )
                 continue
 
             was_be_locked = bool(lv.get("be_locked"))
@@ -9322,6 +9451,7 @@ class MT5Executor:
             _applied_sl = _num((self.last_modify_result or {}).get("applied_sl"), 0.0) or cand_sl
             lv["sl"] = _applied_sl
             lv["broker_sl"] = _applied_sl
+            self._note_modified(t_int, _applied_sl, entry_px, direction, stop_source)
             if trail_step.get("be_armed") and not was_be_locked:
                 lv["be_locked"] = True
                 signal_data["roles_locked"] = True

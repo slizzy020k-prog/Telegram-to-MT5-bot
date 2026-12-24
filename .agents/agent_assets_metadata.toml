@@ -252,3 +252,31 @@ mtime_ms = 1798089120228
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/4a780c37-2306-4004-8561-d8fc2970f167/268b6b16-a9b0-439f-9cf6-47dd7b9d6e6a"
 storage_version_token = "1798089257391353"
 content_type = "image/png"
+
+[[outputs]]
+id = "2UJUDzSPoq7R2BoxNlPr3"
+uri = "file://docs/development/screens/btcxau-symbol-mapping.png"
+type = "image"
+title = "BTCXAU: trading off by default"
+description = "Simulated prices, Linux test run"
+logical_id = "a46f387f-7013-444b-aa89-d9986ad65e1a"
+content_hash = "sha256:aac724bfa1846c2a6b965c5f847a58dfdaf32b95d2541ac367c31e99def6ce2a"
+size = 351501
+mtime_ms = 1798090233068
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/a46f387f-7013-444b-aa89-d9986ad65e1a/bb0263d5-7e58-4b98-ba21-740c1661585d"
+storage_version_token = "1798090267370219"
+content_type = "image/png"
+
+[[outputs]]
+id = "QFo7wxaj7yn5U2xf0NunH"
+uri = "file://docs/development/screens/btcxau-market-watch.png"
+type = "image"
+title = "BTCXAU five-decimal prices"
+description = "Simulated prices, Linux test run"
+logical_id = "7ed2cc49-b3e4-41d9-b08f-6e75a4d3b64e"
+content_hash = "sha256:a8cd750a10344f0951d33bfb6b48b6bae4a56d461077f9a4cb957a8532b177ee"
+size = 329409
+mtime_ms = 1798090233071
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/7ed2cc49-b3e4-41d9-b08f-6e75a4d3b64e/51f5723b-ceca-4110-a6c7-6c5b47b0c430"
+storage_version_token = "1798090267836936"
+content_type = "image/png"
