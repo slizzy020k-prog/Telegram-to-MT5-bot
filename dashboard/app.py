@@ -21,10 +21,12 @@ from dashboard.neon import (NeonButton, Surface, TextHandle, backdrop, bar_image
 from dashboard.analytics_page import AnalyticsPage
 from dashboard.intelligence_page import IntelligencePage
 from dashboard.market_intel_page import MarketIntelPage
+from dashboard.strategy_page import StrategyPage
+from dashboard.providers_page import ProvidersPage
 from dashboard.pages import PagesMixin
 
 NAV = (("TRADING", ("Dashboard", "Market Watch")),
-       ("ANALYTICS", ("Performance Analytics",)),
+       ("ANALYTICS", ("Performance Analytics", "Strategy Lab")),
        ("INTELLIGENCE", ("Trade Intelligence", "Market Intelligence", "Channels & Groups")),
        ("CONFIGURATION", ("Symbol Mapping", "Risk Settings", "Connection & Setup")),
        ("SYSTEM", ("System Logs",)))
@@ -146,7 +148,7 @@ class LogConsole(ctk.CTkFrame):
         self.redraw()
 
 
-class DashboardApp(MarketIntelPage, IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
+class DashboardApp(ProvidersPage, StrategyPage, MarketIntelPage, IntelligencePage, AnalyticsPage, PagesMixin, ctk.CTk):
     def __init__(self, controller: CopierController, confirm: Optional[Callable[[str, str], bool]] = None,
                  poll_ms: int = 250):
         ctk.set_appearance_mode("dark")
@@ -246,6 +248,8 @@ class DashboardApp(MarketIntelPage, IntelligencePage, AnalyticsPage, PagesMixin,
         self._build_analytics()
         self._build_intelligence()
         self._build_market_intel()
+        self._build_strategy()
+        self._build_providers()
         self._toast_until, self._toast_text = 0.0, ""
         self._alerts_at = 0.0
 
@@ -285,12 +289,13 @@ class DashboardApp(MarketIntelPage, IntelligencePage, AnalyticsPage, PagesMixin,
         c.create_image(0, 0, image=c.photo(("backdrop", pixels), backdrop(*pixels)), anchor="nw")
         self._draw_chrome(W, H)
         {"Dashboard": self._layout_dashboard, "Market Watch": self._layout_market,
-         "Channels & Groups": self._layout_channels, "Symbol Mapping": self._layout_symbols,
+         "Channels & Groups": self._layout_providers, "Symbol Mapping": self._layout_symbols,
          "Risk Settings": self._layout_risk, "System Logs": self._layout_logs,
          "Connection & Setup": self._layout_setup,
          "Performance Analytics": self._layout_analytics,
          "Trade Intelligence": self._layout_intelligence,
-         "Market Intelligence": self._layout_market_intel}[self.current_page](202, 70, W - 12, H - 12)
+         "Market Intelligence": self._layout_market_intel,
+         "Strategy Lab": self._layout_strategy}[self.current_page](202, 70, W - 12, H - 12)
         self.paint()
 
     def _draw_chrome(self, W, H):
@@ -670,12 +675,13 @@ class DashboardApp(MarketIntelPage, IntelligencePage, AnalyticsPage, PagesMixin,
             self._paint_dashboard()
         elif self.current_page == "Market Watch":
             self._paint_market()
-        painter = {"Channels & Groups": self._paint_channels, "Symbol Mapping": self._paint_symbols,
+        painter = {"Channels & Groups": self._paint_providers, "Symbol Mapping": self._paint_symbols,
                    "Risk Settings": self._paint_risk, "System Logs": self._paint_logs,
                    "Connection & Setup": self._paint_setup,
                    "Performance Analytics": self._paint_analytics,
                    "Trade Intelligence": self._paint_intelligence,
-                   "Market Intelligence": self._paint_market_intel}.get(self.current_page)
+                   "Market Intelligence": self._paint_market_intel,
+                   "Strategy Lab": self._paint_strategy}.get(self.current_page)
         if painter:
             painter()
 

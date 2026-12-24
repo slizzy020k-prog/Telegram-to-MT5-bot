@@ -39,6 +39,7 @@ class CopierController:
         self._stats: tuple = (0.0, {})
         self._trades: tuple = (None, None)  # (file stamp, trades)
         self.trades_version = 0
+        self._us30: tuple = (0.0, [])
         self._records: tuple = (None, {})
         self._audit: tuple = (0.0, [])
         self._policies: dict = {}
@@ -103,7 +104,27 @@ class CopierController:
                      analytics.load_trades(self.data_file("TRADES_LEDGER_PATH", "trades_ledger.jsonl")))
             self._trades = (stamp, found)
             self.trades_version += 1
-        return self._trades[1]
+        extra = self._us30_history()
+        if not extra:
+            return self._trades[1]
+        return sorted([*(self._trades[1] or ()), *extra], key=lambda x: x.closed)
+
+    def _us30_history(self) -> list:
+        """US30 results from the broker (live only), refreshed once a minute."""
+        at, found = self._us30
+        if not self.simulation and time.time() - at > 60:
+            self._us30 = (time.time(), found)
+
+            def done(result, error) -> None:
+                if result is not None and not error and result != self._us30[1]:
+                    self._us30 = (self._us30[0], result)
+                    self.trades_version += 1
+
+            self.market.ask(lambda source: source.us30_history(), done)
+        return found
+
+    def all_provider_trades(self) -> list:
+        return list(self.trades() or ())
 
     def equity_samples(self, account, span):
         if self.simulation:
