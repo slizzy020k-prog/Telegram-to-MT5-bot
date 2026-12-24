@@ -6,6 +6,7 @@ bar, price line and position levels are redrawn as ticks arrive.
 
 from __future__ import annotations
 
+import bisect
 import math
 import time
 from typing import List, Optional, Sequence, Tuple
@@ -21,7 +22,12 @@ def price_text(value: Optional[float], digits: int) -> str:
     return "—" if value is None else f"{value:,.{digits}f}"
 
 
-def overlay_levels(positions: Sequence[md.Position]) -> List[Tuple[float, str, str]]:
+OVERLAYS = ("Entries", "Original SL", "Current SL", "Breakeven", "Targets", "MFE peak", "ATR stop",
+            "Stop history", "Open/close markers")
+DEFAULT_OVERLAYS = frozenset({"Entries", "Current SL", "Breakeven", "Targets"})
+
+
+def overlay_levels(positions: Sequence[md.Position], shown=DEFAULT_OVERLAYS) -> List[Tuple[float, str, str]]:
     """(price, colour, label) for each distinct level. Missing levels are simply absent."""
     levels: dict = {}
 
@@ -30,13 +36,23 @@ def overlay_levels(positions: Sequence[md.Position]) -> List[Tuple[float, str, s
             levels[(round(price, 5), color, name)] = None
 
     for p in positions:
-        add(p.entry, t.VIOLET, f"{p.side} {p.layer}".strip())
-        add(p.sl, t.AMBER, "SL")
-        add(p.breakeven, t.WHITE, "BE")
-        add(p.tp, t.GREEN, "TP")
-        for target in p.targets:
-            if not p.tp or abs(target - p.tp) > 1e-9:
-                add(target, t.GREEN, "TGT")
+        if "Entries" in shown:
+            add(p.entry, t.VIOLET, f"{p.side} {p.layer}".strip())
+        if "Original SL" in shown:
+            add(p.initial_sl, t.RED, "SL0")
+        if "Current SL" in shown:
+            add(p.sl, t.AMBER, "SL")
+        if "Breakeven" in shown:
+            add(p.breakeven, t.WHITE, "BE")
+        if "MFE peak" in shown:
+            add(p.peak, t.MAGENTA, "MFE")
+        if "ATR stop" in shown:
+            add(p.trail_stop, t.BLUE, "ATR")
+        if "Targets" in shown:
+            add(p.tp, t.GREEN, "TP")
+            for target in p.targets:
+                if not p.tp or abs(target - p.tp) > 1e-9:
+                    add(target, t.GREEN, "TGT")
     return [(price, color, name) for price, color, name in sorted(levels, reverse=True)]
 
 
@@ -65,6 +81,9 @@ class Chart:
         self._static_key = self._live_key = None
         self._range: Optional[tuple] = None
         self._view: List[md.Candle] = []
+        self.overlays = set(DEFAULT_OVERLAYS)
+        self.markers: List[tuple] = []  # (server time, price, "open" or "close", buy)
+        self.stop_lines: List[List[tuple]] = []  # per position: (server time, stop)
         s = surface
         s.bind("<Motion>", self._motion, add="+")
         s.bind("<ButtonPress-1>", self._press, add="+")
@@ -190,7 +209,7 @@ class Chart:
             return
 
         positions = [p for p in (snap.positions or ()) if p.key == snap.chart_key]
-        levels = overlay_levels(positions)
+        levels = overlay_levels(positions, self.overlays)
         low, high = min(c.low for c in view), max(c.high for c in view)
         span = (high - low) or max(abs(high) * .001, .01)
         for price, _, _ in levels:  # keep nearby levels on screen; far ones pin to the edge
@@ -232,7 +251,8 @@ class Chart:
                 s.neon_line([(self._x(i), self._y(c.close)) for i, c in enumerate(closed)], t.CYAN,
                             tags="chart_static")
 
-        live_key = (view[-1], quote.bid, quote.status, tuple(levels), self.shift)
+        live_key = (view[-1], quote.bid, quote.status, tuple(levels), self.shift, tuple(sorted(self.overlays)),
+                    tuple(self.markers), tuple(map(tuple, self.stop_lines)))
         if live_key != self._live_key:
             self._live_key = live_key
             s.delete("chart_live")
@@ -247,7 +267,8 @@ class Chart:
                 label = price_text(quote.bid, quote.digits) if fresh else "STALE " + price_text(quote.bid, quote.digits)
                 tags.append((quote.bid, t.CYAN if fresh else t.DIM, label))
             self._levels(tags, x0, x1, quote.digits)
-            for p in positions:
+            self._history_overlays()
+            for p in positions if "Entries" in self.overlays else ():
                 y = self._y(p.entry)
                 if y0 + 22 <= y <= y1 - (y1 - y0) * .17:
                     s.badge((x0 + 2, y - 8, x0 + 60, y + 8), f"{p.profit:+.2f}",
@@ -256,6 +277,45 @@ class Chart:
                 s.text((x0 + x1 - AXIS) / 2, y0 + 12, f"{quote.status} — not a live price", 12, t.AMBER, True,
                        anchor="center", tags="chart_live")
         self._crosshair()
+
+    def _index_at(self, stamp: float) -> Optional[int]:
+        """Index of the visible bar containing this time, or None when it is off screen."""
+        times = [bar.time for bar in self._view]
+        if not times or stamp < times[0]:
+            return None
+        i = bisect.bisect_right(times, stamp) - 1
+        width = times[-1] - times[-2] if len(times) > 1 else 60
+        return None if i == len(times) - 1 and stamp >= times[-1] + width else i
+
+    def _history_overlays(self) -> None:
+        s = self.s
+        _, y0, _, y1 = self.box
+        top, bottom = y0 + 20, y1 - (y1 - y0) * .17
+        inside = lambda price: top <= self._y(price) <= bottom
+        if "Stop history" in self.overlays:
+            for moves in self.stop_lines:
+                points: List[tuple] = []
+                for stamp, price in moves:
+                    index = self._index_at(stamp)
+                    if index is None or not inside(price):
+                        continue
+                    if points:
+                        points.append((self._x(index), points[-1][1]))  # steps, not slopes
+                    points.append((self._x(index), self._y(price)))
+                if points:
+                    points.append((self._x(len(self._view) - 1), points[-1][1]))
+                    s.seg(points, t.AMBER, 1.6, tags="chart_live")
+        if "Open/close markers" in self.overlays:
+            for stamp, price, kind, buy in self.markers:
+                index = self._index_at(stamp)
+                if index is None or not inside(price):
+                    continue
+                x, y = self._x(index), self._y(price)
+                if kind == "open":
+                    s.text(x, y, "▲" if buy else "▼", 12, t.GREEN if buy else t.MAGENTA, True, anchor="center",
+                           tags="chart_live")
+                else:
+                    s.text(x, y, "✕", 12, t.WHITE, True, anchor="center", tags="chart_live")
 
     def _bar(self, index: int, bar: md.Candle, max_volume: float, tag: str) -> None:
         s, x = self.s, self._x(index)

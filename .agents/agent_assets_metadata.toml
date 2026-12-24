@@ -84,3 +84,31 @@ mtime_ms = 1798084164188
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/45b4293a-8d5d-47a1-adc9-8f26298bb759/10a8a998-dbc3-4655-93d6-f109b7b77901"
 storage_version_token = "1798084448646630"
 content_type = "image/png"
+
+[[outputs]]
+id = "gO-7JSjbBDOb83Nh3UNuE"
+uri = "file://docs/development/screens/analytics-overview.png"
+type = "image"
+title = "Performance Analytics: overview"
+description = "Simulated history, Linux test run"
+logical_id = "2831d0f7-3dcc-4236-b6e1-1cf24e822ce1"
+content_hash = "sha256:1960f3624eb2b0e434b58b5b52148822e8e5d08edac0e00bd34f5297295f2a9a"
+size = 752331
+mtime_ms = 1798087323580
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/2831d0f7-3dcc-4236-b6e1-1cf24e822ce1/cb3924a8-0289-4ed2-9380-6714a5b0126d"
+storage_version_token = "1798087331974156"
+content_type = "image/png"
+
+[[outputs]]
+id = "_lBkyoYQJsTAuWrlSfg5q"
+uri = "file://docs/development/screens/analytics-journal.png"
+type = "image"
+title = "Performance Analytics: trading journal"
+description = "Simulated history, Linux test run"
+logical_id = "55636fa7-6baa-4051-a464-8d459eee0c33"
+content_hash = "sha256:c7be96a41de386363c6d361f7c6d79d43cd336dbab71234b8d42718fc11d2e93"
+size = 733598
+mtime_ms = 1798087323586
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/55636fa7-6baa-4051-a464-8d459eee0c33/2f156082-d476-4ffb-b8f2-55da3c6d3314"
+storage_version_token = "1798087332414082"
+content_type = "image/png"
