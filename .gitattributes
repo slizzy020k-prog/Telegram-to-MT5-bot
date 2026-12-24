@@ -1,0 +1,2 @@
+# Batch files must keep Windows line endings, including in downloaded ZIPs.
+*.bat -text
