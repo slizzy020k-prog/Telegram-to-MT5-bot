@@ -45,3 +45,4 @@ equity_history.jsonl
 build/
 dist/
 .venv-build/
+lot_cap_status.json

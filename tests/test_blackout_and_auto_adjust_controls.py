@@ -166,6 +166,7 @@ def test_shipped_flat_0_01_ladder_places_0_01_on_all_four_layers(shipped_config)
 
 def test_cap_trades_to_lot_cap_scales_trade_count_by_balance(monkeypatch):
     """When CAP_TRADES_TO_LOT_CAP is enabled, order count per signal is capped to fit the Risk Guide lot cap."""
+    monkeypatch.setattr(config, "LOT_CAP_INCLUDE_PENDING", False)  # earlier active-only policy
     from mt5_executor import MT5Executor, ZoneInfo
 
     monkeypatch.setattr(config, "AUTO_ADJUST_LOTS_TO_BALANCE", True)

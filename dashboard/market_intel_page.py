@@ -150,7 +150,7 @@ class MarketIntelPage:
             return "General forex hours; public holidays are not included. Your broker's hours per instrument can differ.", t.MUTED
         if self.mi_tab == "Market":
             return ("SIMULATED prices — made up for testing" if self.market.simulated else
-                    "Live values from your MT5 connection. BTCXAU is monitoring only."), \
+                    "Live values from your MT5 connection. BTCXAU trading is off unless enabled in .env."), \
                 t.AMBER if self.market.simulated else t.MUTED
         if intel.offline:
             return "Online feeds are switched off (COPIER_OFFLINE).", t.AMBER
@@ -326,7 +326,7 @@ class MarketIntelPage:
                     ("Tick volume today", "—" if quote.day_volume is None else f"{quote.day_volume:,.0f}"),
                     ("Avg M5 range", price(quote.volatility)), ("Last tick", age),
                     ("Broker trading", quote.trade_mode or "—"),
-                    ("Copier", "Monitoring only" if quote.key == "BTCXAU" else "Signals accepted"))
+                    ("Copier", "Trading off" if quote.key == "BTCXAU" and not self.btcxau_on() else "Signals accepted"))
             step = max(17, min(26, (y1 - y0 - 96) / len(rows)))
             w.pairs(c, (box[0] + 7, y0 + 88, box[2] - 7, y1 - 6), rows, tag, step)
 

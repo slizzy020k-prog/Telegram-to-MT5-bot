@@ -67,7 +67,7 @@ SYMBOL_FIELDS: Tuple[Field, ...] = (
     Field("DEFAULT_SYMBOL", "GOLD / XAUUSD", "symbol", "XAUUSD.s"),
     Field("BTC_SYMBOL", "BTC / BTCUSD / BITCOIN", "symbol", "BTCUSD"),
     Field("US30_SYMBOL", "US30 / DJ30 channel", "symbol", "DJ30.s"),
-    Field("BTCXAU_SYMBOL", "BTCXAU (Market Watch only)", "symbol", "BTCXAU"),
+    Field("BTCXAU_SYMBOL", "BTCXAU / BTC-XAU", "symbol", "BTCXAU"),
 )
 FIELDS: Dict[str, Field] = {f.key: f for f in RISK_FIELDS + SYMBOL_FIELDS}
 # Connection settings. Saved by the Connection & Setup and Channels screens, never by the risk forms.

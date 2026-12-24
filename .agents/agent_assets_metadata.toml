@@ -210,3 +210,45 @@ mtime_ms = 1798088558939
 storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/d0af5f93-188d-431b-a57a-7a40a33c7bf8/193c49a4-878e-4f59-a261-eed37d6f1943"
 storage_version_token = "1798088582940015"
 content_type = "image/png"
+
+[[outputs]]
+id = "-oyhJ0Wr4xfQZsLl7ZWmv"
+uri = "file://docs/development/screens/profiles-preferences.png"
+type = "image"
+title = "Profiles & Preferences"
+description = "Simulation mode, Linux test run"
+logical_id = "c86c6cca-a7e2-4279-8c39-8b3b16fb13bd"
+content_hash = "sha256:85b9c7438792ec8357ffe8bc93f34f272958dbc68bc6d87f6af83c608f521746"
+size = 298399
+mtime_ms = 1798089115151
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/c86c6cca-a7e2-4279-8c39-8b3b16fb13bd/6e435538-d34c-45a0-b382-b7c543b5a5da"
+storage_version_token = "1798089256471359"
+content_type = "image/png"
+
+[[outputs]]
+id = "VGMLIHWORI8hDoy1c1BJx"
+uri = "file://docs/development/screens/profiles-backup.png"
+type = "image"
+title = "Backup and updates"
+description = "Simulation mode, Linux test run"
+logical_id = "278c7811-6f3f-409b-aff7-dda3f2038c97"
+content_hash = "sha256:05ee1375e8aef30d53d836c5dfa20215474c96c109a2ba1b0bf35dceb20f5d85"
+size = 303463
+mtime_ms = 1798089117104
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/278c7811-6f3f-409b-aff7-dda3f2038c97/78e79672-057d-4e17-880b-27b64f30fdbe"
+storage_version_token = "1798089256924922"
+content_type = "image/png"
+
+[[outputs]]
+id = "MpnzodoMpJeCXbUXT2ss3"
+uri = "file://docs/development/screens/system-health.png"
+type = "image"
+title = "System health"
+description = "Simulation mode, Linux test run"
+logical_id = "4a780c37-2306-4004-8561-d8fc2970f167"
+content_hash = "sha256:8da1ed109a93cbb1034c5885a722cacc36a6136e07b1d3c59159bb6212f75dc0"
+size = 283678
+mtime_ms = 1798089120228
+storage_uri = "gcs://replit-rams-assets-riker/rams/assets/repl:ade554ad-2bd6-4f3c-879e-49bf4cefb4c4/4a780c37-2306-4004-8561-d8fc2970f167/268b6b16-a9b0-439f-9cf6-47dd7b9d6e6a"
+storage_version_token = "1798089257391353"
+content_type = "image/png"

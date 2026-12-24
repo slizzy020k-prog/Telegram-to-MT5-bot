@@ -1,4 +1,5 @@
 import copy
+import functools
 import logging
 import math
 import numbers
@@ -16,6 +17,15 @@ import audit
 import entry_gate
 
 import config as _config
+from instruments import (
+    BTCXAU_PIP,
+    btcxau_trading_enabled,
+    gold_dollar_scale,
+    is_btcxau,
+    is_us30,
+    round_price,
+    write_lot_cap_status,
+)
 from config import (
     ADAPTIVE_SPREAD_CEILING_DOLLARS,
     ADAPTIVE_SPREAD_MULTIPLIER,
@@ -352,6 +362,15 @@ def _extract_symbol_volume_limits(sym_info: Any = None) -> Tuple[float, float, f
     return vol_min, vol_max, vol_step, _decimals_for_step(vol_step)
 
 
+def _serialised(method):
+    @functools.wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._exposure_lock:
+            return method(self, *args, **kwargs)
+
+    return locked
+
+
 def normalize_lot_to_symbol(lot: float, sym_info: Any = None) -> float:
     """
     Validate and floor-align a lot size to broker symbol volume constraints
@@ -627,6 +646,10 @@ class MT5Executor:
         self.keep_terminal_open = False
         self._connected = False
         self._mt5_lock = threading.RLock()
+        # One order placement at a time, so two signals cannot both pass the lot cap.
+        self._exposure_lock = threading.RLock()
+        self._dry_run_ticket_symbols: Dict[int, str] = {}
+        self._last_t3_binding_log: Dict[int, tuple] = {}
         self._symbol_cache: Dict[str, str] = {}
         self.last_error: Optional[str] = None
         self.last_allocation_warning: Optional[str] = None
@@ -943,6 +966,8 @@ class MT5Executor:
                 volume_min = 0.01
                 volume_max = 100.0
                 volume_step = 0.01
+            if is_btcxau(symbol):
+                DummySymbolInfo.digits, DummySymbolInfo.point = 5, 0.00001
             return DummySymbolInfo()
         with self._mt5_lock:
             resolved = self.resolve_symbol(symbol)
@@ -992,6 +1017,8 @@ class MT5Executor:
     def get_tick(self, symbol: str):
         """Get latest tick for symbol (thread-safe)."""
         if self.dry_run:
+            if is_btcxau(symbol):
+                return type("DummyTick", (), {"ask": 13.0002, "bid": 13.0000, "time": 0})()
             class DummyTick:
                 ask = 3895.00
                 bid = 3894.80
@@ -1008,6 +1035,8 @@ class MT5Executor:
         - Forex 2/4 digit: point
         """
         upper = (symbol or _cfg("DEFAULT_SYMBOL", DEFAULT_SYMBOL)).upper()
+        if is_btcxau(upper):
+            return BTCXAU_PIP
         if "GOLD" in upper or "XAU" in upper:
             return 0.10
         if "BTC" in upper:
@@ -1193,7 +1222,7 @@ class MT5Executor:
         if bid <= 0.0 or ask <= 0.0 or ask < bid:
             return False
         spread = ask - bid
-        min_valid = float(_cfg("MIN_VALID_SPREAD_DOLLARS", MIN_VALID_SPREAD_DOLLARS))
+        min_valid = float(_cfg("MIN_VALID_SPREAD_DOLLARS", MIN_VALID_SPREAD_DOLLARS)) * gold_dollar_scale(symbol)
         if self.dry_run:
             if spread > 1e-9 and spread + 1e-9 < min_valid:
                 return False
@@ -1857,9 +1886,20 @@ class MT5Executor:
         digits = _int_num(getattr(sym_info, "digits", 2), 2) if sym_info else 2
         pip_size = self.get_pip_size(resolved_sym)
 
+        if is_btcxau(resolved_sym) and not btcxau_trading_enabled():
+            self.last_error = "BTCXAU trading is disabled (BTCXAU_TRADING_ENABLED=false)"
+            logger.warning(f"{caller_label} {direction_norm} blocked: {self.last_error}")
+            return None
+        if self._balance_required_but_missing():
+            self.last_error = "Account balance unavailable or not positive; no new exposure"
+            logger.warning(f"{caller_label} {direction_norm} blocked: {self.last_error}")
+            return None
+
         norm_lot = normalize_lot_to_symbol(float(lot), sym_info)
         if enforce_risk_cap:
-            allowed_lot, block_reason = self.check_and_cap_order_lot(norm_lot, symbol=resolved_sym)
+            allowed_lot, block_reason = self.check_and_cap_order_lot(
+                norm_lot, symbol=resolved_sym, direction=direction_norm
+            )
             if allowed_lot <= 0.0:
                 self.last_error = block_reason or "High Risk Lot Cap reached"
                 logger.warning(f"{caller_label} {direction_norm} blocked by Risk Guide Cap: {self.last_error}")
@@ -1874,6 +1914,7 @@ class MT5Executor:
 
         return direction_norm, resolved_sym, sym_info, digits, pip_size, final_lot
 
+    @_serialised
     def execute_market_order(
         self,
         symbol: str,
@@ -1947,6 +1988,7 @@ class MT5Executor:
                 return None
             if self.dry_run:
                 self._dry_run_ticket_lots[ticket] = final_lot
+                self._dry_run_ticket_symbols[ticket] = resolved_sym
             fill_px = _num(getattr(result, "price", 0.0), 0.0) or float(entry_price)
             self._last_fill_prices[ticket] = round(fill_px, digits)
             self._recent_market_entries[(resolved_sym, direction_norm)] = (round(fill_px, digits), time.monotonic())
@@ -2006,7 +2048,7 @@ class MT5Executor:
                 if tolerance is not None
                 else _cfg("PENDING_DUPLICATE_ORDER_TOLERANCE", PENDING_DUPLICATE_ORDER_TOLERANCE)
             ),
-        )
+        ) * gold_dollar_scale(symbol)
         excl: Set[int] = {
             _int_num(t, 0) for t in (exclude_tickets or []) if _int_num(t, 0) > 0
         }
@@ -2064,6 +2106,7 @@ class MT5Executor:
 
         return False, None, None
 
+    @_serialised
     def _place_pending_order(
         self,
         symbol: str,
@@ -2087,7 +2130,8 @@ class MT5Executor:
             return None
 
         ctx = self._prepare_symbol_order_context(
-            symbol, direction, lot, caller_label, enforce_risk_cap=False
+            symbol, direction, lot, caller_label,
+            enforce_risk_cap=bool(_cfg("LOT_CAP_INCLUDE_PENDING", True)),
         )
         if ctx is None:
             return None
@@ -2154,6 +2198,7 @@ class MT5Executor:
                 return None
             if self.dry_run:
                 self._dry_run_pending_ticket_lots[ticket] = final_lot
+                self._dry_run_ticket_symbols[ticket] = resolved_sym
                 if not isinstance(getattr(self, "_dry_run_pending_orders", None), dict):
                     self._dry_run_pending_orders = {}
                 self._dry_run_pending_orders[ticket] = {
@@ -2449,6 +2494,41 @@ class MT5Executor:
             cfg_lots.append(0.01)
         return cfg_lots[: len(LAYER_NAMES)]
 
+    def _allocate_within_total_cap(
+        self, symbol: str, scaled: Sequence[float], sym_info: Any
+    ) -> Tuple[List[float], Optional[str]]:
+        """Fill L1 to L4 while market, pending and existing lots together stay inside the cap."""
+        vol_min, _, vol_step, dec = _extract_symbol_volume_limits(sym_info)
+        status = self.get_risk_exposure_status()
+        high_cap = float(status.get("high_risk_lots", 0.0))
+        cap = float(status.get("capital", 0.0))
+        curr = status.get("currency", "GBP")
+        used = self._cap_exposure(None, False)
+        remaining = 0.0 if used is None or cap <= 0.0 else max(0.0, round(high_cap - used, 6))
+        allocation: List[float] = []
+        for lot in scaled:
+            take = math.floor((min(lot, remaining) + vol_step * 1e-7) / vol_step) * vol_step
+            take = round(take, dec) if lot > 0.0 and take >= vol_min - 1e-9 else 0.0
+            allocation.append(take)
+            remaining = round(remaining - take, 6)
+        warn = None
+        if used is None:
+            warn = "Open exposure could not be read from MT5; no new exposure"
+        elif sum(allocation) <= 0.0:
+            warn = (
+                f"High Risk Lot Cap Reached ({used:.2f}/{high_cap:.2f} committed lots "
+                f"for {cap:.2f} {curr} account)"
+            )
+        elif sum(allocation) < sum(scaled) - 1e-9:
+            warn = (
+                f"Lot cap reduced this signal to {sum(allocation):.2f} lots "
+                f"({used:.2f}/{high_cap:.2f} already committed for {cap:.2f} {curr} account)"
+            )
+        self.last_allocation_warning = warn
+        self._publish_cap_status(status, round(sum(scaled), 2), round(sum(allocation), 2), used, high_cap,
+                                 warn or "", symbol)
+        return allocation, warn
+
     def allocate_4layer_lots(
         self,
         symbol: str,
@@ -2491,6 +2571,17 @@ class MT5Executor:
                 is_market.append(True)
 
         cap_trades = bool(_cfg("CAP_TRADES_TO_LOT_CAP", CAP_TRADES_TO_LOT_CAP))
+        if self._balance_required_but_missing():
+            warn = "Account balance unavailable or not positive; no new exposure"
+            self.last_allocation_warning = warn
+            return [0.0, 0.0, 0.0, 0.0], warn
+        enforcing = cap_trades or bool(_cfg("ENFORCE_HIGH_RISK_LOT_CAP", ENFORCE_HIGH_RISK_LOT_CAP))
+        if (
+            enforcing
+            and bool(_cfg("LOT_CAP_INCLUDE_PENDING", True))
+            and not (self.dry_run and self._dry_run_capital is None)
+        ):
+            return self._allocate_within_total_cap(symbol, scaled, sym_info)
         if cap_trades and not (self.dry_run and self._dry_run_capital is None):
             status = self.get_risk_exposure_status()
             avail = float(status.get("available_lots", 0.0))
@@ -3054,6 +3145,7 @@ class MT5Executor:
             self.last_dynamic_risk_snapshot["final_tp"] = layer_tps.get("L1")
         return eff_sl, layer_tps, merged_tps
 
+    @_serialised
     def execute_4layer_zone(
         self,
         symbol: str,
@@ -3195,6 +3287,7 @@ class MT5Executor:
         ]
         return active_names, masked_lots
 
+    @_serialised
     def execute_4layer_single_price(
         self,
         symbol: str,
@@ -3319,6 +3412,7 @@ class MT5Executor:
             allow_duplicate_price=allow_duplicate_price,
         )
 
+    @_serialised
     def execute_4layer_market(
         self,
         symbol: str,
@@ -3901,9 +3995,9 @@ class MT5Executor:
                 rec_dir = str(rec.get("direction") or "").strip().upper()
                 rec_sym = str(rec.get("symbol") or "").upper()
                 if sl is not None:
-                    rec["sl"] = round(float(sl), 2)
+                    rec["sl"] = round_price(sl)
                 if tp is not None:
-                    cand_tp = round(float(tp), 2)
+                    cand_tp = round_price(tp)
                     max_tp_dist = float(_cfg("MAX_TP_DISTANCE_DOLLARS", MAX_TP_DISTANCE_DOLLARS))
                     tp_bad = False
                     if ord_px > 0.0 and cand_tp > 0.0:
@@ -3911,7 +4005,7 @@ class MT5Executor:
                             tp_bad = True
                         elif rec_dir == "SELL" and cand_tp >= ord_px:
                             tp_bad = True
-                        elif ("XAU" in rec_sym or "GOLD" in rec_sym) and abs(cand_tp - ord_px) > max_tp_dist:
+                        elif ("XAU" in rec_sym or "GOLD" in rec_sym) and not is_btcxau(rec_sym) and abs(cand_tp - ord_px) > max_tp_dist:
                             tp_bad = True
                     if not tp_bad:
                         rec["tp"] = cand_tp
@@ -3951,7 +4045,7 @@ class MT5Executor:
             sell_stop = _mt5_const("ORDER_TYPE_SELL_STOP", 5)
             if ord_price > 0.0 and new_tp > 0.0:
                 max_tp_dist = float(_cfg("MAX_TP_DISTANCE_DOLLARS", MAX_TP_DISTANCE_DOLLARS))
-                is_gold = "XAU" in o_symbol.upper() or "GOLD" in o_symbol.upper()
+                is_gold = ("XAU" in o_symbol.upper() or "GOLD" in o_symbol.upper()) and not is_btcxau(o_symbol)
                 tp_bad = False
                 if o_type in (buy_limit, buy_stop) and new_tp <= ord_price:
                     tp_bad = True
@@ -4072,11 +4166,11 @@ class MT5Executor:
             dry_orders = getattr(self, "_dry_run_pending_orders", None)
             if isinstance(dry_orders, dict) and t_int in dry_orders:
                 rec = dry_orders[t_int]
-                rec["price"] = round(float(price), 2)
+                rec["price"] = round_price(price)
                 if sl is not None:
-                    rec["sl"] = round(float(sl), 2)
+                    rec["sl"] = round_price(sl)
                 if tp is not None:
-                    rec["tp"] = round(float(tp), 2)
+                    rec["tp"] = round_price(tp)
             logger.info(f"[DRY-RUN] Modified Pending Order #{t_int}: Price={price}, SL={sl}, TP={tp}")
             return True
 
@@ -4817,9 +4911,8 @@ class MT5Executor:
         if self.dry_run or not self._connected:
             cap = self._dry_run_capital if self._dry_run_capital is not None else 200.0
         else:
-            bal = float(fin.get("balance", 0.0) or 0.0)
-            cred = float(fin.get("credit", 0.0) or 0.0)
-            cap = bal if bal > 0.0 else cred
+            # Broker credit and bonuses never raise the allowance.
+            cap = max(0.0, float(fin.get("balance", 0.0) or 0.0))
 
         thresholds = calculate_risk_guide_thresholds(cap)
         lots = self.get_total_active_lots()
@@ -4845,15 +4938,77 @@ class MT5Executor:
             "available_lots": max(0.0, round(high_l - open_lots, 2)),
         }
 
+    def _balance_required_but_missing(self) -> bool:
+        """With balance-based sizing or the cap on, a live order needs a known, positive balance."""
+        if self.dry_run or not (
+            _cfg("AUTO_ADJUST_LOTS_TO_BALANCE", AUTO_ADJUST_LOTS_TO_BALANCE)
+            or _cfg("ENFORCE_HIGH_RISK_LOT_CAP", ENFORCE_HIGH_RISK_LOT_CAP)
+        ):
+            return False
+        return _num(self.get_account_financials().get("balance", 0.0), 0.0) <= 0.0
+
+    def _cap_exposure(self, direction: Optional[str], us30: bool) -> Optional[float]:
+        """Lots already committed against the cap, or None when the broker cannot be asked.
+
+        Gold, BTCUSD and BTCXAU share one pool; US30 has its own. Pending orders count when
+        LOT_CAP_INCLUDE_PENDING is set; for US30 only those on the same side, because its
+        buy stop and sell stop are one-cancels-the-other.
+        """
+        include = bool(_cfg("LOT_CAP_INCLUDE_PENDING", True))
+        side = (direction or "").upper()
+        if self.dry_run or not self._connected:
+            symbols = self._dry_run_ticket_symbols
+            total = sum(v for t, v in self._dry_run_ticket_lots.items() if is_us30(symbols.get(t)) == us30)
+            if include:
+                for ticket, volume in self._dry_run_pending_ticket_lots.items():
+                    record = self._dry_run_pending_orders.get(ticket) or {}
+                    if is_us30(symbols.get(ticket)) != us30:
+                        continue
+                    if us30 and side and str(record.get("direction", "")).upper() not in ("", side):
+                        continue
+                    total += volume
+            return round(total, 2)
+        magic = _cfg("MAGIC_NUMBER", MAGIC_NUMBER)
+        try:
+            with self._mt5_lock:
+                positions = mt5.positions_get()
+                orders = mt5.orders_get() if include else ()
+        except Exception as exc:
+            logger.warning(f"Could not query exposure for the lot cap: {exc}")
+            return None
+        if positions is None or orders is None:
+            return None
+        ours = lambda x: _int_num(getattr(x, "magic", 0), 0) == magic and is_us30(getattr(x, "symbol", "")) == us30
+        total = sum(_num(getattr(p, "volume", 0.0)) for p in positions if ours(p))
+        buys = {_mt5_const("ORDER_TYPE_BUY_LIMIT", 2), _mt5_const("ORDER_TYPE_BUY_STOP", 4)}
+        for order in orders:
+            if not ours(order):
+                continue
+            if us30 and side and (_int_num(getattr(order, "type", -1), -1) in buys) != (side == "BUY"):
+                continue
+            total += _num(getattr(order, "volume_current", 0.0))
+        return round(total, 2)
+
+    def _publish_cap_status(self, status: Dict[str, Any], requested: float, allowed: float,
+                            used: Optional[float], limit: float, reason: str, symbol: str) -> None:
+        if self.dry_run:
+            return
+        write_lot_cap_status({
+            "at": time.time(), "symbol": symbol, "balance": status.get("balance"), "credit": status.get("credit"),
+            "currency": status.get("currency"), "limit": limit, "used": used, "requested": requested,
+            "allowed": allowed, "open": status.get("open_lots"), "pending": status.get("pending_lots"),
+            "includes_pending": bool(_cfg("LOT_CAP_INCLUDE_PENDING", True)), "reason": reason,
+        })
+
     def check_and_cap_order_lot(
         self,
         requested_lot: float,
         symbol: Optional[str] = None,
+        direction: Optional[str] = None,
     ) -> Tuple[float, Optional[str]]:
         """
-        Enforces the Professional Risk Guide High-Risk Cap for active open market positions:
-        Never allows open active buy/sell lots to exceed high_risk_lots.
-        Pending limit/stop orders are uncapped at placement time.
+        Enforces the Professional Risk Guide High-Risk Cap on a new order: committed lots plus
+        this order never exceed the cap. Rounds down only; blocks when it cannot be checked.
         """
         if requested_lot is None or float(requested_lot) <= 0.0:
             return 0.0, f"Invalid lot size: {requested_lot}"
@@ -4869,30 +5024,33 @@ class MT5Executor:
             return norm_req, None
 
         status = self.get_risk_exposure_status()
-        avail = status["available_lots"]
-        high_cap = status["high_risk_lots"]
-        open_lots = status["open_lots"]
         cap = status["capital"]
         curr = status.get("currency", "GBP")
+        if cap <= 0.0:
+            return 0.0, "Account balance unavailable or not positive; no new exposure"
+        us30 = is_us30(symbol)
+        if us30:
+            from us30_channel import compute_us30_auto_lot
 
-        if avail < vol_min - 1e-9:
-            reason = (
-                f"High Risk Lot Cap Reached ({open_lots:.2f}/{high_cap:.2f} active lots "
-                f"for {cap:.2f} {curr} account)"
-            )
-            return 0.0, reason
-
-        allowed_raw = min(norm_req, avail)
+            high_cap = compute_us30_auto_lot(cap, vol_min=vol_min, vol_step=vol_step)
+        else:
+            high_cap = status["high_risk_lots"]
+        used = self._cap_exposure(direction, us30)
+        if used is None:
+            return 0.0, "Open exposure could not be read from MT5; no new exposure"
         eps = max(1e-12, vol_step * 1e-7)
+        allowed_raw = min(norm_req, max(0.0, round(high_cap - used, 6)))
         allowed = round(math.floor((allowed_raw + eps) / vol_step) * vol_step, dec)
-        if allowed < vol_min:
+        reason = None
+        if allowed < vol_min - 1e-9:
+            allowed = 0.0
+            counted = "committed" if _cfg("LOT_CAP_INCLUDE_PENDING", True) else "active"
             reason = (
-                f"High Risk Lot Cap Reached ({open_lots:.2f}/{high_cap:.2f} active lots "
+                f"High Risk Lot Cap Reached ({used:.2f}/{high_cap:.2f} {counted} lots "
                 f"for {cap:.2f} {curr} account)"
             )
-            return 0.0, reason
-
-        return allowed, None
+        self._publish_cap_status(status, norm_req, allowed, used, high_cap, reason or "", symbol or "")
+        return allowed, reason
 
     def evaluate_risk_threshold_alerts(self, prev_lots: float, new_lots: float) -> List[str]:
         """
@@ -6293,6 +6451,8 @@ class MT5Executor:
         if raw_dist <= 0.0:
             return 0.0
         safety_buf = float(_cfg("STOP_LEVEL_SAFETY_BUFFER_DOLLARS", STOP_LEVEL_SAFETY_BUFFER_DOLLARS)) if (not self.dry_run or raw_dist > 0.0) else 0.0
+        if _int_num(getattr(sym_info, "digits", 2), 2) >= 5 and pt <= 0.00001:  # BTCXAU quoting
+            safety_buf *= BTCXAU_PIP / 0.10
         return raw_dist + max(0.0, safety_buf)
 
     def _compute_sl_clamp_distance(self, sym_info: Any) -> float:
@@ -8594,6 +8754,13 @@ class MT5Executor:
             return "-" if v is None else f"{v}"
         tier = float(trail_step.get("mfe_lock_tier") or 0.0)
         pct = float(trail_step.get("mfe_lock_fraction") or 0.0)
+        # Once per state: the one-second reconciler would otherwise repeat the same line.
+        state = (lk, trail_step.get("stop_source"), fmt(trail_step.get("candidate_sl")))
+        if self._last_t3_binding_log.get(t_int) == state:
+            return
+        if len(self._last_t3_binding_log) >= 500:
+            self._last_t3_binding_log.clear()
+        self._last_t3_binding_log[t_int] = state
         logger.info(
             f"[T3 BINDING-SL] {lk} #{t_int}: "
             f"ATR_TRAIL={fmt(trail_step.get('atr_sl'))} | "

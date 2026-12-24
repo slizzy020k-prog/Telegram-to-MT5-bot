@@ -168,16 +168,16 @@ def _compute_default_zone_targets(zone: Optional[Dict[str, float]], direction: s
     span = top - bottom
     if str(direction).upper() == "SELL":
         return {
-            "L1": round(bottom, 2),
-            "L2": round(bottom + span / 3.0, 2),
-            "L3": round(bottom + (2.0 * span) / 3.0, 2),
-            "L4": round(top, 2),
+            "L1": round_price(bottom),
+            "L2": round_price(bottom + span / 3.0),
+            "L3": round_price(bottom + (2.0 * span) / 3.0),
+            "L4": round_price(top),
         }
     return {
-        "L1": round(top, 2),
-        "L2": round(top - span / 3.0, 2),
-        "L3": round(top - (2.0 * span) / 3.0, 2),
-        "L4": round(bottom, 2),
+        "L1": round_price(top),
+        "L2": round_price(top - span / 3.0),
+        "L3": round_price(top - (2.0 * span) / 3.0),
+        "L4": round_price(bottom),
     }
 
 

@@ -673,7 +673,7 @@ class SimSource:
     """Made-up prices and demo positions. Touches no file, broker or network."""
 
     _BASE = {"DJ30": (43500.0, 6.0, 1, 2.0), "BTCUSD": (98000.0, 40.0, 2, 16.0),
-             "BTCXAU": (36.7, 0.015, 2, 0.04), "XAUUSD": (2668.0, 0.35, 2, 0.26)}
+             "BTCXAU": (13.095, 0.004, 5, 0.0002), "XAUUSD": (2668.0, 0.35, 2, 0.26)}
 
     def __init__(self, seed: Optional[int] = None):
         self._random = random.Random(seed)

@@ -3,9 +3,21 @@ import math
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from instruments import (
+    BTCXAU_MAX,
+    BTCXAU_MIN,
+    BTCXAU_PIP,
+    BTCXAU_TICKER_RE,
+    SCALE,
+    btcxau_trading_enabled,
+    is_btcxau,
+    mentions_btcxau,
+    round_price,
+)
 from config import (
     ALLOW_FORWARDS,
     BTC_SYMBOL,
+    BTCXAU_SYMBOL,
     DEFAULT_SYMBOL,
     DEFAULT_TP_STEP_PIPS,
     IGNORED_SYMBOLS,
@@ -324,6 +336,8 @@ def _decimals_for_pip(pip_size: float) -> int:
     """Return rounding decimals appropriate for pip_size (minimum 2 for Gold)."""
     if pip_size <= 0:
         return 2
+    if abs(pip_size - BTCXAU_PIP) < 1e-12:
+        return 5
     formatted = f"{pip_size:.8f}".rstrip("0").rstrip(".")
     return max(2, len(formatted.split(".")[1]) if "." in formatted else 0)
 
@@ -1175,7 +1189,7 @@ class ZoneInfo:
         hi = round(max(float(top), float(bottom)), 2)
         lo = round(min(float(top), float(bottom)), 2)
         self.top = hi
-        self.mid = round(float(mid), 2)
+        self.mid = round_price(mid)
         self.bottom = lo
         self.direction = (direction or "BUY").upper()
         self.tiers: Dict[str, float] = compute_zone_4tiers(self.top, self.bottom, self.direction)
@@ -1851,8 +1865,10 @@ def _resolve_signal_symbol(text: str) -> str:
 
 
 def _symbol_pip_size(symbol: Optional[str]) -> float:
-    """Return canonical pip size for a parsed symbol (10.0 for BTC, 0.10 for Gold)."""
+    """Return canonical pip size for a parsed symbol (10.0 for BTC, 0.10 for Gold, 0.0001 for BTCXAU)."""
     upper = str(symbol or DEFAULT_SYMBOL).strip().upper()
+    if is_btcxau(upper):
+        return BTCXAU_PIP
     if "BTC" in upper:
         return 10.0
     return 0.10
@@ -1915,8 +1931,8 @@ def _try_repair_zone_typo(
     for a, b in (cand_a, cand_b):
         if not (1000.0 <= a < 10000.0 and 1000.0 <= b < 10000.0):
             continue
-        top_p = round(max(a, b), 2)
-        bot_p = round(min(a, b), 2)
+        top_p = round_price(max(a, b))
+        bot_p = round_price(min(a, b))
         span = top_p - bot_p
         if span <= 0.0 or span > 50.0:
             continue
@@ -2611,7 +2627,7 @@ def finalize_signal_sanity(
     return validated_action
 
 
-def parse_message(
+def _parse_message(
     text: Optional[str],
     message_id: int = 0,
     is_edit: bool = False,
@@ -2677,6 +2693,66 @@ def parse_message(
 
     # Gate 5: Price Sanity Validation
     return finalize_signal_sanity(signal_action, live_price=live_price, log_output=log_output)
+
+
+_BTCXAU_PRICE_RE = re.compile(r"(?<![\w.])(\d{1,4}\.\d{1,5})(?![\w%]|\.\d)(?!\s*(?:pips?|lots?)\b)", re.IGNORECASE)
+_WHOLE_PRICE_RE = re.compile(r"(?<![\w.+])\d{3,}(?![\w.%])(?!\s*(?:pips?|lots?)\b)", re.IGNORECASE)
+
+
+def _unscale(value: Any) -> Any:
+    """Undo the BTCXAU scaling on every price (floats of 500 or more; lots and ratios are smaller)."""
+    if isinstance(value, float):
+        return round(value / SCALE, 5) if abs(value) >= 500.0 else value
+    if isinstance(value, dict):
+        return type(value)({k: _unscale(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return type(value)(_unscale(v) for v in value)
+    return value
+
+
+def _scaled_btcxau_text(text: str) -> Optional[str]:
+    """The message as the gold pipeline can read it, or None when a price is out of range."""
+    prices = [float(m.group(1)) for m in _BTCXAU_PRICE_RE.finditer(text)]
+    if any(not BTCXAU_MIN <= p < BTCXAU_MAX for p in prices) or _WHOLE_PRICE_RE.search(text):
+        return None
+    scaled = _BTCXAU_PRICE_RE.sub(lambda m: f"{float(m.group(1)) * SCALE:.2f}", text)
+    scaled = BTCXAU_TICKER_RE.sub("XAUUSD", scaled)
+    return re.sub(rf"(?<!\w){re.escape(BTCXAU_SYMBOL)}(?!\w)", "XAUUSD", scaled, flags=re.IGNORECASE)
+
+
+def parse_message(
+    text: Optional[str],
+    message_id: int = 0,
+    is_edit: bool = False,
+    is_reply: bool = False,
+    reply_to_msg_id: Optional[int] = None,
+    is_forward: bool = False,
+    live_price: Optional[float] = None,
+    validate_sanity: bool = True,
+    log_output: bool = True,
+) -> Optional[SignalAction]:
+    """Parse one message. BTCXAU runs through the same pipeline with its prices scaled up and back."""
+    options = dict(message_id=message_id, is_edit=is_edit, is_reply=is_reply, reply_to_msg_id=reply_to_msg_id,
+                   is_forward=is_forward, validate_sanity=validate_sanity, log_output=log_output)
+    if not text or not mentions_btcxau(text):
+        return _parse_message(text, live_price=live_price, **options)
+    if not btcxau_trading_enabled():
+        logger.info("[PARSER IGNORED] BTCXAU message: BTCXAU_TRADING_ENABLED is false")
+        return None
+    scaled = _scaled_btcxau_text(text)
+    if scaled is None:
+        logger.info(f"[PARSER IGNORED] BTCXAU price outside {BTCXAU_MIN}-{BTCXAU_MAX} | text={text!r}")
+        return None
+    # A live price of 500 or more belongs to another instrument and must not be compared.
+    live = live_price * SCALE if live_price and live_price < 500.0 else None
+    action = _parse_message(scaled, live_price=live, **{**options, "log_output": False})
+    if action is None:
+        return None
+    result = SignalAction(_unscale(dict(action)))
+    result["symbol"] = BTCXAU_SYMBOL
+    if "raw_text" in result:
+        result["raw_text"] = text
+    return result
 
 
 # Compatibility aliases

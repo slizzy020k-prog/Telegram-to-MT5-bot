@@ -16,6 +16,12 @@ from tests.test_v3_4layer_and_runner import _make_sym_info, _make_tick
 from trade_ledger import TradeLedger
 
 
+@pytest.fixture(autouse=True)
+def _active_only_cap(monkeypatch):
+    """This file specifies the earlier policy, now selected with LOT_CAP_INCLUDE_PENDING=false."""
+    monkeypatch.setattr(config, "LOT_CAP_INCLUDE_PENDING", False)
+
+
 def _make_account_info(balance: float = 57.73, credit: float = 0.0, equity: float = None, currency: str = "GBP"):
     eq = balance if equity is None else equity
     return SimpleNamespace(
