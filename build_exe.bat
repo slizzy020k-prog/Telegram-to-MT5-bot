@@ -26,6 +26,10 @@ if not "%RESULT%"=="0" goto :failed
 
 echo.
 echo BUILD OK: %EXE%
+rem A desktop shortcut with the app's icon. The paths go through variables so spaces and quotes are safe.
+set "TARGET=%CD%\%EXE%"
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $d=[Environment]::GetFolderPath('Desktop'); $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'Telegram MT5 Copier.lnk')); $s.TargetPath=$env:TARGET; $s.WorkingDirectory=Split-Path $env:TARGET; $s.IconLocation=$env:TARGET+',0'; $s.Save()"
+if errorlevel 1 (echo Could not add the desktop shortcut. Right-click the .exe and choose Send to, Desktop.) else (echo Desktop shortcut added: Telegram MT5 Copier)
 pause
 exit /b 0
 
