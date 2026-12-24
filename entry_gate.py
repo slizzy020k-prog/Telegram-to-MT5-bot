@@ -15,6 +15,8 @@ import time
 from collections import deque
 from typing import Any, Deque, Dict, Iterable, Iterator, List, Optional
 
+import audit
+
 _lock = threading.Lock()
 _paused = False
 _disabled: frozenset = frozenset()
@@ -109,6 +111,8 @@ def from_chat(chat_id: Any) -> Iterator[None]:
 
 
 def record_signal(chat_id: Any, msg_id: Any, symbol: str, direction: str, skipped: Optional[str] = None) -> None:
+    audit.record("signal_rejected" if skipped else "signal_received", signal=msg_id, chat=chat_id, symbol=symbol,
+                 reason=skipped or f"{direction} {symbol} parsed", direction=direction)
     with _lock:
         _signals.append({
             "chat_id": chat_id, "msg_id": msg_id, "symbol": symbol, "direction": direction,

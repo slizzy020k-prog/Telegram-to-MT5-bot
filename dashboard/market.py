@@ -198,6 +198,8 @@ class _Busy(Exception):
 
 
 class Mt5Source:
+    reconnect_first, reconnect_max = 5.0, 60.0  # seconds; the wait doubles after each failed attempt
+
     def __init__(self, gateway: Callable[[], Gateway] = engine_gateway, data_dir: Optional[Path] = None,
                  on_attach: Callable[[], None] = lambda: None, clock: Callable[[], float] = time.monotonic):
         self._factory = gateway
@@ -222,6 +224,7 @@ class Mt5Source:
         self._positions: Optional[Tuple[Position, ...]] = None
         self._account: Optional[Account] = None
         self._positions_at = self._deals_at = self._saved_at = self._reconnect_at = -1e9
+        self._reconnect_wait = self.reconnect_first
         self._deals: Tuple[Optional[float], Optional[float]] = (None, None)
         self._broker_time = 0
         self._history: Deque[Tuple[float, float, float]] = deque(maxlen=500)
@@ -355,9 +358,12 @@ class Mt5Source:
         try:
             terminal = self._call("terminal_info")
             feed_ok = terminal is not None and bool(getattr(terminal, "connected", False))
-            if terminal is None and self._clock() - self._reconnect_at > 5:
+            if terminal is not None:
+                self._reconnect_wait = self.reconnect_first
+            elif self._clock() - self._reconnect_at > self._reconnect_wait:
                 self._reconnect_at = self._clock()
-                self._initialize()
+                if not self._initialize():
+                    self._reconnect_wait = min(self.reconnect_max, self._reconnect_wait * 2)
         except _Busy:
             detail = "MT5 is busy with trading; prices are waiting."
         except Exception as exc:

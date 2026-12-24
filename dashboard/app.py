@@ -485,7 +485,9 @@ class DashboardApp(PagesMixin, ctk.CTk):
                 break
             self._regions.pop("quick", None)
             (messagebox.showerror if kind == "error" else messagebox.showinfo)("Copier", text, parent=self)
-        self.render(self.controller.get_dashboard_snapshot(), self.controller.get_market_snapshot())
+        snap, market = self.controller.get_dashboard_snapshot(), self.controller.get_market_snapshot()
+        self.controller.check_links(snap, market)
+        self.render(snap, market)
 
     def render(self, snap: m.Snapshot, market: Optional[md.MarketSnapshot] = None) -> None:
         market = market or self.controller.get_market_snapshot()
@@ -542,7 +544,11 @@ class DashboardApp(PagesMixin, ctk.CTk):
             banner = f"SIMULATION — {snap.detail}" if sim else f"{banner}  ·  {snap.detail}"
         elif snap.mode == m.LIVE:
             banner += "  ·  LIVE: signals place real orders"
-        self.detail.configure(text=banner, text_color=t.RED if snap.engine in (m.ERROR, m.HALTED) else t.AMBER)
+        down = self.controller.monitor.down
+        if down:
+            banner = f"⚠ {' and '.join(down)} connection lost, waiting to recover  ·  {banner}"
+        self.detail.configure(text=banner,
+                              text_color=t.RED if down or snap.engine in (m.ERROR, m.HALTED) else t.AMBER)
 
         if balance is not None and floating is not None:
             point = (balance, floating)

@@ -11,7 +11,7 @@ for package in ("customtkinter", "MetaTrader5", "numpy"):
     binaries += b
     hiddenimports += h
 # The engine is imported only when Start is pressed, so name it explicitly.
-hiddenimports += ["main", "PIL.ImageTk", "PIL._tkinter_finder", "telethon", "dotenv"]
+hiddenimports += ["main", "sqlite3", "PIL.ImageTk", "PIL._tkinter_finder", "telethon", "dotenv"]
 
 a = Analysis(["dashboard_app.py"], pathex=["."], datas=datas, binaries=binaries,
              hiddenimports=hiddenimports, excludes=["pytest"])

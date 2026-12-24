@@ -342,6 +342,12 @@ python dashboard_app.py --simulate   # made-up data only; cannot reach Telegram 
 * **Channels:** one channel must remain, and a channel with open trades or pending orders cannot be removed (disable it instead). Figures come from `signals_state.json` (kept 7 days) and the trade ledger.
 * **Signals today** counts entries seen since the app opened; the separate US30 channel is not included in that count. Account figures need MT5 to be connected.
 
+### Reliability
+* **Audit trail:** while the engine runs (dashboard or `python main.py`), signals, broker requests and answers, closed trades and the engine's own decision messages are saved in `audit.db` in the data folder. Export it from System Logs. It never delays or stops trading; if it cannot be written, trading continues.
+* **Connection watch:** losses and recoveries of Telegram and MT5 are logged and shown in a banner. Nothing is restarted or unpaused for you. MT5 market data retries after 5 s, doubling to 60 s.
+* **State checks:** Connection & Setup warns about an unreadable or set-aside `signals_state.json`, and about positions that differ from the broker. Nothing is reopened.
+* `start_copier.bat` restarts `main.py` after a crash, as before. The dashboard never starts the engine by itself.
+
 ### Building the `.exe` (on Windows 11)
 
 Install Python 3.12 (64-bit) from python.org, then double-click `build_exe.bat` (or run `build_exe.bat onefile`). It builds with PyInstaller and self-tests the result. Try the one-folder build first.

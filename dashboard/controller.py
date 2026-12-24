@@ -13,8 +13,10 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
+import audit
 import entry_gate
 from dashboard import market as md, models as m
+from dashboard.health import ConnectionMonitor
 from dashboard.live_backend import LiveBackend
 from dashboard.channels import ChannelStats, channel_stats
 from dashboard.log_bridge import LogBridge
@@ -33,6 +35,7 @@ class CopierController:
         self.restart_required = False
         self.results: Dict[str, Any] = {}  # answers to read-only questions, for the screens
         self._stats: tuple = (0.0, {})
+        self.monitor = ConnectionMonitor(self._link_event)
         self.logs = LogBridge()
         self.events: "queue.Queue[tuple]" = queue.Queue()
         self._live = live_backend or LiveBackend(self.store, self.logs)
@@ -51,6 +54,20 @@ class CopierController:
         self.market = md.MarketWorker(
             self._market_sim if simulation else self._market_live, self.store.refresh_ms(),
             engine_alive=lambda: self._live.alive, on_error=lambda text: self.events.put(("error", text)))
+
+    # -- connection health (reports only) -------------------------------------
+    def check_links(self, snap: m.Snapshot, market: md.MarketSnapshot) -> None:
+        tg = {"TG CONNECTED": True, "TG DISCONNECTED": False}.get(snap.telegram)
+        self.monitor.update("Telegram", None if self.simulation else tg)
+        if self.simulation or market.link != md.CONNECTING:
+            self.monitor.update("MT5", None if self.simulation else
+                                {md.CONNECTED: True, md.FEED_LOST: False, md.ERROR: False}.get(market.link))
+
+    def _link_event(self, level: str, name: str, message: str) -> None:
+        self.logs.add(level, message, time.time())
+        if not audit.enabled():
+            audit.configure(self.store.data_dir / "audit.db", "dry_run" if self.store.is_dry_run() else "live")
+        audit.record("connection", reason=message, link=name)
 
     # -- market data (never trades) ----------------------------------------
     def connect_mt5(self) -> None:

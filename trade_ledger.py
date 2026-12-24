@@ -1,4 +1,5 @@
 import json
+import audit
 import logging
 import threading
 from datetime import datetime, timezone
@@ -657,6 +658,11 @@ class TradeLedger:
             with open(self.file_path, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
                 f.flush()
+        audit.record("position_closed", signal=entry.get("message_id"), chat=entry.get("chat_id"),
+                     ticket=next(iter(entry.get("tickets") or []), None), symbol=entry.get("symbol"),
+                     reason=str(entry.get("exit_reason") or "closed"), pnl=entry.get("realized_pnl"),
+                     currency=entry.get("currency"), lots=entry.get("filled_lots"),
+                     tickets=entry.get("tickets"))
         return entry
 
     def record_closed_signal(

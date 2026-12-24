@@ -12,6 +12,7 @@ from typing import Any, Deque, Dict, List, Optional, Sequence, Set, Tuple
 
 import MetaTrader5 as mt5
 
+import audit
 import entry_gate
 
 import config as _config
@@ -701,7 +702,10 @@ class MT5Executor:
             logger.error(self.last_error)
             return None
         with self._mt5_lock:
-            return mt5.order_send(request)
+            audit.order_request(request)
+            result = mt5.order_send(request)
+            audit.broker_response(request, result)
+            return result
 
     def connect(self) -> bool:
         """Initialize connection to MetaTrader 5 terminal."""
