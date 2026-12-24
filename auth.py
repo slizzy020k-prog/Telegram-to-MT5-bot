@@ -17,7 +17,7 @@ async def authenticate():
     print("  Telegram MT5 Copier - One-Time Telegram Authorization")
     print("=" * 65)
     print(f"Using App api_id   : {TELEGRAM_API_ID}")
-    print(f"Using App api_hash : {TELEGRAM_API_HASH}")
+    print(f"Using App api_hash : {'set (hidden)' if TELEGRAM_API_HASH else 'missing'}")
     print("-" * 65)
 
     if TELEGRAM_API_ID in (0, 12345678):

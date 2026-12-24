@@ -2,13 +2,30 @@ import json
 import logging
 import math
 import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from dotenv import load_dotenv
 
 # Base directory of the project
-BASE_DIR = Path(__file__).resolve().parent
+def _resolve_base_dir() -> Path:
+    """Folder for .env, session, state, ledger and logs.
+
+    COPIER_DATA_DIR wins; a packaged .exe uses %LOCALAPPDATA% (its own folder is
+    temporary/read-only); otherwise the project folder, as before.
+    """
+    override = os.environ.get("COPIER_DATA_DIR", "").strip()
+    if not override and getattr(sys, "frozen", False):
+        override = str(Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "TelegramMT5Copier")
+    if override:
+        path = Path(override).expanduser().resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    return Path(__file__).resolve().parent
+
+
+BASE_DIR = _resolve_base_dir()
 
 # Load .env file if it exists (does not overwrite pre-set environment variables)
 load_dotenv(BASE_DIR / ".env")
@@ -401,6 +418,8 @@ from us30_channel import parse_channel_id_set as _parse_us30_channel_ids
 US30_CHANNEL_IDS: List[int] = _parse_us30_channel_ids(
     os.getenv("US30_CHANNEL_IDS", "-1209897023,-1001209897023")
 )
+# Dashboard market watch only; the copier does not trade it.
+BTCXAU_SYMBOL: str = (os.getenv("BTCXAU_SYMBOL") or "BTCXAU").strip() or "BTCXAU"
 US30_SYMBOL: str = (os.getenv("US30_SYMBOL") or "DJ30.s").strip()
 US30_ORDER_LOT: float = _env_float("US30_ORDER_LOT", 0.1, min_val=0.01, max_val=100.0)
 US30_AUTO_LOT_SCALING: bool = _env_bool("US30_AUTO_LOT_SCALING", True)

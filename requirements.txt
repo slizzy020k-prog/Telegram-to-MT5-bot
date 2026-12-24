@@ -3,3 +3,5 @@ MetaTrader5>=5.0.45
 python-dotenv>=1.0.0
 pytest>=7.0.0
 pytest-asyncio>=0.23.0
+customtkinter>=5.2
+pillow>=10.0

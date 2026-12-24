@@ -13,6 +13,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+import entry_gate
+
 _ORDER_TYPE_BUY_LIMIT = 2
 _ORDER_TYPE_SELL_LIMIT = 3
 _ORDER_TYPE_BUY_STOP = 4
@@ -404,6 +406,12 @@ def execute_us30_action(
             entry = float(order_spec["entry"])
             sl = order_spec.get("sl")
             tp = order_spec.get("tp")
+
+            # Check before cancelling: a replacement would be refused.
+            blocked = entry_gate.block_reason()
+            if blocked:
+                result["failed"].append({"direction": direction, "error": f"New order not sent: {blocked}"})
+                continue
 
             # Check existing live pending orders of the same direction
             same_dir_live = [
