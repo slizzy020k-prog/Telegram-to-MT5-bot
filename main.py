@@ -5100,10 +5100,13 @@ async def sync_us30_channel_startup(chat_id: Any) -> None:
     crossed = list(plan.get("skipped_crossed") or [])
     last_msg_id = plan.get("last_msg_id")
 
-    logger.info(
-        f"[US30 STARTUP] Scanned {len(today_msgs)} today msgs from {resolved_chat} | "
-        f"{us30_sym} tick={bid}/{ask} | valid={len(valid_orders)} | crossed={len(crossed)} | last_msg_id={last_msg_id}"
-    )
+    scan_sig = (resolved_chat, len(today_msgs), len(valid_orders), len(crossed), last_msg_id)
+    if valid_orders or getattr(sync_us30_channel_startup, "_last_scan_sig", None) != scan_sig:
+        sync_us30_channel_startup._last_scan_sig = scan_sig
+        logger.info(
+            f"[US30 STARTUP] Scanned {len(today_msgs)} today msgs from {resolved_chat} | "
+            f"{us30_sym} tick={bid}/{ask} | valid={len(valid_orders)} | crossed={len(crossed)} | last_msg_id={last_msg_id}"
+        )
     if not valid_orders:
         return
 
