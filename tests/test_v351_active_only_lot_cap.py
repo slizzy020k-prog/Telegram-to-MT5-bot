@@ -171,7 +171,7 @@ def test_v351_pending_allowed_while_market_blocked_at_full_cap(monkeypatch):
     assert st["risk_tier"] == "HIGH_CAP_REACHED"
 
     # Pending limit & stop placements succeed uncapped
-    t_lim = ex.place_limit_order("XAUUSD.s", "BUY", 3880.0, lot=0.02, sl=3870.0, tp=3890.0)
+    t_lim = ex.place_limit_order("XAUUSD.s", "BUY", 3870.0, lot=0.02, sl=3860.0, tp=3890.0)
     t_stp = ex.place_stop_order("XAUUSD.s", "BUY", 3910.0, lot=0.02, sl=3900.0, tp=3920.0)
     assert t_lim is not None
     assert t_stp is not None
@@ -457,30 +457,42 @@ async def test_v351_late_edit_zone_expansion_keeps_pending_limits_at_cap(tmp_pat
     assert ex.get_total_active_lots() == {"open_lots": 0.02, "pending_lots": 0.07, "total_lots": 0.09}
 
 
-def test_lot_cap_uses_account_balance(monkeypatch):
-    """Auto lot cap uses account balance (ignoring equity/credit) and never closes open positions."""
+def test_lot_cap_uses_total_equity_and_never_auto_closes_positions(monkeypatch):
+    """Auto lot cap uses total account equity and never auto-closes open positions if equity drops."""
+    monkeypatch.setattr(config, "ENFORCE_HIGH_RISK_LOT_CAP", True)
     ex = MT5Executor(dry_run=False)
     ex._connected = True
-    monkeypatch.setattr(
-        ex,
-        "get_account_financials",
-        lambda: {
-            "balance": 92.48,
-            "credit": 10.00,
-            "equity": 103.06,
-            "profit": 0.58,
-            "margin": 0.0,
-            "free_margin": 103.06,
-            "currency": "GBP",
-        },
-    )
+    fin_state = {
+        "balance": 92.48,
+        "credit": 10.00,
+        "equity": 103.06,
+        "profit": 0.58,
+        "margin": 0.0,
+        "free_margin": 103.06,
+        "currency": "GBP",
+    }
+    monkeypatch.setattr(ex, "get_account_financials", lambda: dict(fin_state))
     monkeypatch.setattr(
         ex,
         "get_total_active_lots",
         lambda: {"open_lots": 0.02, "pending_lots": 0.0, "total_lots": 0.02},
     )
+    monkeypatch.setattr(ex, "_cap_exposure", lambda *_: 0.02)
 
     st = ex.get_risk_exposure_status()
-    assert st["capital"] == pytest.approx(92.48)
-    assert st["high_risk_lots"] == pytest.approx(0.01)
+    assert st["capital"] == pytest.approx(103.06)
+    assert st["high_risk_lots"] == pytest.approx(0.02)
     assert st["available_lots"] == pytest.approx(0.00)
+
+    # If equity shifts below the tier required for currently open 0.02 lots (e.g. drops to 85.00),
+    # new orders are blocked, and open positions are NEVER auto-closed.
+    closed_calls = []
+    monkeypatch.setattr(ex, "close_market_position", lambda *a, **kw: closed_calls.append((a, kw)) or True)
+    monkeypatch.setattr(ex, "close_partial_volume", lambda *a, **kw: closed_calls.append((a, kw)) or True)
+    fin_state["equity"] = 85.00
+    st_low = ex.get_risk_exposure_status()
+    assert st_low["capital"] == pytest.approx(85.00)
+    assert st_low["high_risk_lots"] == pytest.approx(0.01)
+    assert st_low["available_lots"] == pytest.approx(0.00)
+    assert ex.allocate_4layer_lots("XAUUSD.s", base_lots=[0.01] * 4)[0] == [0.0] * 4
+    assert closed_calls == []
