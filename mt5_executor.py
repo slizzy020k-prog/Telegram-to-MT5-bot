@@ -7751,7 +7751,12 @@ class MT5Executor:
         """
         layers = signal_data.get("layers") or {}
         market_tickets = list(signal_data.get("market_tickets") or [])
-        runner_set = set(runner_tickets)
+        if isinstance(runner_tickets, (list, tuple, set)):
+            runner_set = set(runner_tickets)
+        elif runner_tickets:
+            runner_set = {int(runner_tickets)}
+        else:
+            runner_set = set()
         closed_now: List[int] = []
 
         # v3.6 STAGE2_BANKER layers always bank at TP2; fallback legacy mapping handles L2->TP2, L3->TP3

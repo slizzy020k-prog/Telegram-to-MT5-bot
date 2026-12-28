@@ -535,3 +535,34 @@ async def test_narrow_zone_enforces_minimum_layer_spacing_and_duplicate_toleranc
         assert placed_prices[1] - placed_prices[0] >= 0.50 - 1e-6
 
 
+@pytest.mark.asyncio
+async def test_post_runner_backstop_does_not_crash_with_int_runner_tickets(tmp_path):
+    """
+    Live case (Msg 17330, 2026-12-28): when the runner exits early while L1 is
+    still open (tp1_reached=True, runner_ticket=None), _process_pre_tp1_or_backstop_tick
+    must not pass an int (0) to _close_reached_layer_targets and crash with
+    'int' object is not iterable.
+    """
+    ex = _setup_test_env(tmp_path, "post_runner_backstop")
+    main.state_mgr.create_signal(
+        message_id=17330,
+        chat_id=-1003712081715,
+        symbol="XAUUSD",
+        direction="BUY",
+        sl=3569.75,
+        status="BE_APPLIED",
+        tp1_reached=True,
+        runner_ticket=None,
+        runner_tickets=[],
+        market_tickets=[1029531],
+        pending_tickets=[],
+        layers={"L1": {"ticket": 1029531, "status": "FILLED", "role": "BANK_TP1", "lot": 0.01}},
+        tp_levels={"TP1": 3597.0, "TP2": 3600.0, "TP3": 3602.25},
+    )
+    ex._dry_run_ticket_lots[1029531] = 0.01
+    sig = main.state_mgr.get_signal(17330, chat_id=-1003712081715)
+    with patch.object(ex, "get_tick", return_value=SimpleNamespace(bid=3601.0, ask=3601.3, time=1700000200)), \
+         patch.object(main, "notify_saved_messages", new_callable=AsyncMock):
+        await main._process_pre_tp1_or_backstop_tick(17330, sig)
+
+

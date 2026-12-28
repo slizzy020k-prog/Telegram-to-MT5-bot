@@ -4455,7 +4455,7 @@ async def _process_pre_tp1_or_backstop_tick(msg_id: str, sig: Dict[str, Any]) ->
                     tp_levels,
                     direction == "BUY",
                     float(curr_price),
-                    0,
+                    (),
                 )
                 if closed_bs:
                     added_bs, _ = await _account_closed_tickets(sig, closed_bs)
