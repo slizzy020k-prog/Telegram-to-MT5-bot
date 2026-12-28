@@ -511,3 +511,27 @@ async def test_fix_e_deep_layer_uses_own_tp1_leg_and_preserves_l3_l4_pendings_ms
         assert s_after["layers"]["L4"]["status"] == "PENDING"
 
 
+@pytest.mark.asyncio
+async def test_narrow_zone_enforces_minimum_layer_spacing_and_duplicate_tolerance(tmp_path):
+    """
+    A narrow 10-pip zone (e.g. SELL 3607-3608) must not stack 3-4 limit orders
+    3.3 pips apart in the exact same spot when SINGLE_PRICE_CONSOLIDATE_ORDERS=True.
+    Layers are spaced at least 5 pips ($0.50 on XAUUSD) apart.
+    """
+    ex = _setup_test_env(tmp_path, "narrow_zone_spacing")
+    tick_now = SimpleNamespace(bid=3602.00, ask=3602.30, time=1700000100)
+
+    with patch.object(ex, "get_tick", return_value=tick_now), \
+         patch.object(main, "notify_saved_messages", new_callable=AsyncMock):
+        await main.handle_new_message(
+            FakeEvent(14999, "Sell XAUUSD 3607-3608\nSL 3618\nTP 3598", chat_id=-1004369388188)
+        )
+        sig = main.state_mgr.get_signal(14999, chat_id=-1004369388188)
+        assert sig is not None
+        placed_prices = sorted(
+            float(v["target_price"]) for v in sig["layers"].values() if v.get("status") == "PENDING"
+        )
+        assert len(placed_prices) == 2
+        assert placed_prices[1] - placed_prices[0] >= 0.50 - 1e-6
+
+

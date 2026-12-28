@@ -1220,3 +1220,102 @@ def test_pure_atr_only_no_early_be_and_62_pip_scaling():
             auto_be_offset=2.00,
         )
         assert r_tier["trail_dist"] == pytest.approx(exp_dist)
+
+
+def test_milestone_floor_never_chokes_atr_trail_when_tp1_is_across_live_price():
+    """
+    Live case (#1005308 SELL and #996918 BUY, 2026-12-28):
+    When TP2 is reported cleared after price pulled back inside TP1, TP1 lies on
+    the wrong side of live_price. Previously MILESTONE_FLOOR entered candidates
+    and clamp_buf rewrote it to live_price +/- clamp_buf (~5 pips from market),
+    slamming the SL straight to market and choking out the ATR trail.
+    """
+    pol = dynamic_risk.DynamicRiskPolicy(
+        sltp_enabled=True,
+        sltp_mode="ADAPTIVE",
+        atr_timeframe="M5",
+        atr_period=14,
+        atr_baseline_dollars=4.0,
+        trail_enabled=True,
+        trail_activation_ceiling_dollars=4.0,
+        trail_min_activation_dollars=4.0,
+        trail_atr_mult=1.40,
+        trail_extended_atr_mult=1.00,
+        trail_homerun_atr_mult=0.80,
+        trail_max_dollars=5.50,
+        trail_distance_scale_mult=1.273,
+        trail_distance_tiers="10:4.87,16:4.24,24:3.69,32:3.14,40:2.67,50:2.20",
+        auto_be_enabled=True,
+        auto_be_pips=40.0,
+        auto_be_offset_pips=15.0,
+    )
+
+    # 1. SELL #1005308: entry=3595.91, peak=3582.08, live=3586.53, TP1=3582.91, TP2 cleared
+    res_sell = dynamic_risk.compute_dynamic_atr_trail_stop(
+        direction="SELL",
+        entry_price=3595.91,
+        live_price=3586.53,
+        prev_peak=3582.08,
+        current_sl=3588.00,
+        atr=4.48,
+        policy=pol,
+        digits=2,
+        stops_buffer=0.50,
+        clamp_buffer=0.50,
+        cleared_milestones=["TP1", "TP2"],
+        tp_levels={"TP1": 3582.91, "TP2": 3573.36},
+        apply_milestone_floor=True,
+        apply_tp1_be_milestone=True,
+        auto_be_threshold=4.00,
+        auto_be_offset=1.50,
+    )
+    assert res_sell["milestone_floor"] is None
+    assert res_sell["stop_source"] == "ATR_TRAIL"
+    assert res_sell["candidate_sl"] == pytest.approx(3587.78)
+    assert res_sell["candidate_sl"] > 3586.53 + 0.50
+
+    # 2. BUY #996918: entry=3589.03, peak=3599.10, live=3597.00, TP1=3598.00, TP2 cleared
+    res_buy = dynamic_risk.compute_dynamic_atr_trail_stop(
+        direction="BUY",
+        entry_price=3589.03,
+        live_price=3597.00,
+        prev_peak=3599.10,
+        current_sl=3590.63,
+        atr=4.48,
+        policy=pol,
+        digits=2,
+        stops_buffer=0.50,
+        clamp_buffer=0.50,
+        cleared_milestones=["TP1", "TP2"],
+        tp_levels={"TP1": 3598.00, "TP2": 3605.00},
+        apply_milestone_floor=True,
+        apply_tp1_be_milestone=True,
+        auto_be_threshold=4.00,
+        auto_be_offset=1.50,
+    )
+    assert res_buy["milestone_floor"] is None
+    assert res_buy["stop_source"] == "ATR_TRAIL"
+    assert res_buy["candidate_sl"] < 3597.00 - 0.50
+
+    # 3. When live_price IS well clear of TP1 (+clamp_buf), MILESTONE_FLOOR still locks TP1
+    res_clear = dynamic_risk.compute_dynamic_atr_trail_stop(
+        direction="BUY",
+        entry_price=3589.03,
+        live_price=3602.00,
+        prev_peak=3602.00,
+        current_sl=3590.63,
+        atr=4.48,
+        policy=pol,
+        digits=2,
+        stops_buffer=0.50,
+        clamp_buffer=0.50,
+        cleared_milestones=["TP1", "TP2"],
+        tp_levels={"TP1": 3598.00, "TP2": 3605.00},
+        apply_milestone_floor=True,
+        apply_tp1_be_milestone=True,
+        auto_be_threshold=4.00,
+        auto_be_offset=1.50,
+    )
+    assert res_clear["milestone_floor"] == pytest.approx(3598.00)
+    assert res_clear["stop_source"] == "MILESTONE_FLOOR"
+    assert res_clear["candidate_sl"] == pytest.approx(3598.00)

@@ -1021,6 +1021,16 @@ def compute_dynamic_atr_trail_stop(
         else None
     )
 
+    buf = max(0.0, _safe_float(stops_buffer, 0.0))
+    clamp_buf = buf if clamp_buffer is None else max(buf, _safe_float(clamp_buffer, 0.0))
+    min_milestone_clear = max(1e-9, clamp_buf - 1e-9)
+    if milestone_floor is not None and (sign * (live_price - milestone_floor)) < min_milestone_clear:
+        # Never let a milestone floor (e.g. TP1 after a late/pulled-back TP2
+        # notification) sit on the wrong side of or inside clamp_buf of live_price,
+        # which would rewrite the stop to live_price -/+ clamp_buf and choke out
+        # the active ATR trail.
+        milestone_floor = None
+
     candidates: List[Tuple[int, str, float]] = []
     if r_lock_candidate is not None:
         candidates.append((0, "R_LOCK", r_lock_candidate))
@@ -1083,13 +1093,6 @@ def compute_dynamic_atr_trail_stop(
     )
     # The R floor is "in effect" only when it won the picker.
     active_r_lock = r_lock_candidate if stop_source == "R_LOCK" else None
-    buf = max(0.0, _safe_float(stops_buffer, 0.0))
-    # The clamp distance is >= the broker's minimum stop distance, and may be larger
-    # (see the optional `clamp_buffer`) to absorb the price race between our tick
-    # read and the broker's evaluation of the order. A stop pinned exactly at the
-    # broker minimum is rejected with retcode 10016 "Invalid stops" the moment the
-    # price moves, so the ratchet never lands and the winner decays to scratch.
-    clamp_buf = buf if clamp_buffer is None else max(buf, _safe_float(clamp_buffer, 0.0))
     if clamp_buf > 0.0:
         # The clamp gives a stop that is TOO CLOSE to the market the tick-race
         # tolerance it needs to be accepted by the broker (the 2026-11-27 live

@@ -3312,8 +3312,31 @@ class MT5Executor:
             digits=digits,
         )
 
+        layers_subset = None
+        if bool(_cfg("SINGLE_PRICE_CONSOLIDATE_ORDERS", SINGLE_PRICE_CONSOLIDATE_ORDERS)):
+            min_tier_gap = 5.0 * pip_size - 1e-9
+            kept_layers: List[str] = []
+            last_kept_px: Optional[float] = None
+            for l_name in LAYER_NAMES:
+                px = float(tiers[l_name])
+                if last_kept_px is None or abs(px - last_kept_px) >= min_tier_gap:
+                    kept_layers.append(l_name)
+                    last_kept_px = px
+            if len(kept_layers) < len(LAYER_NAMES):
+                if max_layers is not None:
+                    kept_layers = kept_layers[:max(1, min(len(LAYER_NAMES), int(max_layers)))]
+                layers_subset = kept_layers
+
+        # MAX_ORDERS_PER_SIGNAL is a hard cap on live orders per signal for EVERY entry
+        # type (see ARCHITECTURE_v3.md). The zone path used to place all four layers
+        # unconditionally, so the cap was silently ignored for the entry type that
+        # carries the most live exposure.
+        active_names, masked_base_lots = self._resolve_active_layer_subset(
+            base_lots=base_lots, max_layers=max_layers, layers_subset=layers_subset
+        )
         market_mask = [
-            self._layer_will_execute_at_market(
+            (l_name in active_names)
+            and self._layer_will_execute_at_market(
                 symbol=resolved_sym,
                 direction=direction_norm,
                 target_price=tiers[l_name],
@@ -3323,13 +3346,6 @@ class MT5Executor:
             )
             for l_name in LAYER_NAMES
         ]
-        # MAX_ORDERS_PER_SIGNAL is a hard cap on live orders per signal for EVERY entry
-        # type (see ARCHITECTURE_v3.md). The zone path used to place all four layers
-        # unconditionally, so the cap was silently ignored for the entry type that
-        # carries the most live exposure.
-        active_names, masked_base_lots = self._resolve_active_layer_subset(
-            base_lots=base_lots, max_layers=max_layers
-        )
         alloc_lots, warn = self.allocate_4layer_lots(
             resolved_sym, base_lots=masked_base_lots, multiplier=multiplier, market_mask=market_mask
         )

@@ -542,7 +542,7 @@ PENDING_DUPLICATE_PRICE_TOLERANCE: float = _env_float(
     "PENDING_DUPLICATE_PRICE_TOLERANCE", 0.50, min_val=0.0, max_val=20.0
 )
 PENDING_DUPLICATE_ORDER_TOLERANCE: float = _env_float(
-    "PENDING_DUPLICATE_ORDER_TOLERANCE", 0.25, min_val=0.0, max_val=20.0
+    "PENDING_DUPLICATE_ORDER_TOLERANCE", 1.0, min_val=0.0, max_val=20.0
 )
 MAX_TP_DISTANCE_DOLLARS: float = _env_float(
     "MAX_TP_DISTANCE_DOLLARS", 250.0, min_val=10.0, max_val=2000.0, positive_only=True
