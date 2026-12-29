@@ -50,7 +50,7 @@ async def test_snapshot_reports_cap_and_positions(rig, monkeypatch):  # noqa: F8
     monkeypatch.setattr(config, "BASE_DIR", rig.path)
     engine_telemetry.publish(rig.ex, config, every=0)
     data = json.loads((rig.path / engine_telemetry.FILE_NAME).read_text())
-    assert data["account"] == {"balance": 10000.0, "credit": 0.0, "currency": "GBP", "margin_free": 10000.0}
+    assert data["account"] == {"balance": 10000.0, "credit": 0.0, "equity": 10000.0, "currency": "GBP", "margin_free": 10000.0}
     cap = data["cap"]
     assert cap["open"] == 0.09 and cap["pending"] == 0 and cap["reserved"] == 0
     assert cap["remaining"] == pytest.approx(cap["limit"] - 0.09)

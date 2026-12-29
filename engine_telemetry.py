@@ -75,7 +75,7 @@ def snapshot(executor: Any, config: Any) -> Dict[str, Any]:
     return {
         "at": now,
         "dry_run": bool(executor.dry_run),
-        "account": {k: financials.get(k) for k in ("balance", "credit", "currency", "margin_free")},
+        "account": {k: financials.get(k) for k in ("balance", "credit", "equity", "currency", "margin_free")},
         "cap": {
             "enforced": enforced, "include_pending": include, "limit": limit,
             "open": status.get("open_lots"), "pending": status.get("pending_lots"), "reserved": reserved,

@@ -56,10 +56,10 @@ RISK_FIELDS: Tuple[Field, ...] = (
     Field("R_LOCK_ENABLED", "R-Lock profit floor", "bool", "false"),
     Field("DAILY_LOSS_CLOSE_OPEN_TRADES", "Close open trades at daily loss", "bool", "false"),
     Field("BE_AFTER_TP1", "Breakeven after TP1", "bool", "true"),
-    Field("BE_OFFSET_PIPS", "Breakeven offset (pips)", "float", "0.0", 0, 50),
+    Field("BE_OFFSET_PIPS", "Breakeven offset (pips)", "float", "12.0", 0, 50),
     Field("DYNAMIC_ATR_TRAIL_ENABLED", "ATR trailing stop", "bool", "true"),
-    Field("DYNAMIC_ATR_BE_LOCK_ENABLED", "ATR breakeven lock", "bool", "false"),
-    Field("DYNAMIC_ATR_AUTO_BE_ENABLED", "Automatic breakeven", "bool", "true"),
+    Field("DYNAMIC_ATR_BE_LOCK_ENABLED", "ATR breakeven lock", "bool", "true"),
+    Field("DYNAMIC_ATR_AUTO_BE_ENABLED", "Automatic breakeven", "bool", "false"),
     Field("DYNAMIC_ATR_MFE_LOCK_ENABLED", "MFE profit lock", "bool", "false"),
     Field("MANAGE_MANUAL_TRADES_ATR", "Monitor manual positions", "bool", "false"),
 )
