@@ -144,7 +144,7 @@ def test_broker_credit_and_missing_balance_block_new_exposure(monkeypatch):
     monkeypatch.setattr(config, "ENFORCE_HIGH_RISK_LOT_CAP", True)
     ex = executor(capital=100.0)
     ex.dry_run, ex._connected = False, True
-    money = {"balance": 0.0, "credit": 0.0, "equity": 0.0, "currency": "GBP"}
+    money = {"balance": 0.0, "credit": 5000.0, "equity": 5000.0, "currency": "GBP"}
     monkeypatch.setattr(ex, "get_account_financials", lambda: dict(money))
     monkeypatch.setattr(ex, "_cap_exposure", lambda *_: 0.0)
     assert ex._balance_required_but_missing()
@@ -152,7 +152,7 @@ def test_broker_credit_and_missing_balance_block_new_exposure(monkeypatch):
     money["balance"] = 50.0
     money["credit"] = 100.0
     money["equity"] = 150.0
-    assert ex.get_risk_exposure_status()["capital"] == 150.0  # scales off total equity
+    assert ex.get_risk_exposure_status()["capital"] == 50.0  # ignores credit & equity
 
     import us30_channel
 

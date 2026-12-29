@@ -65,19 +65,17 @@ def _lot_cap(app, tag, data, fresh):
     half = (x1 - x0 - 12) / 2
     left, right = (x0, y0, x0 + half, y1), (x0 + half + 12, y0, x1, y1)
     _panel(app, tag, left, "LOT CAP NOW", t.CYAN)
-    _panel(app, tag, right, "LAYERS PERMITTED BY EQUITY", t.GREEN)
+    _panel(app, tag, right, "LAYERS PERMITTED BY BALANCE", t.GREEN)
     account, cap = data.get("account") or {}, data.get("cap") or {}
     last, rejected, tier = cap.get("last") or {}, cap.get("rejection") or {}, data.get("tier") or {}
     decision = "No order checked yet"
     if last:
         decision = f"{last.get('symbol', '')} {last.get('allowed', 0):.2f} of {last.get('requested', 0):.2f} allowed"
-    eq_val = account.get("equity") if account.get("equity") is not None else account.get("balance")
     rows = (
-        ("Total equity (lot cap)", _money(eq_val)),
         ("Actual balance", _money(account.get("balance"))),
-        ("Broker credit (in equity)", _money(account.get("credit"))),
         ("Account currency", account.get("currency") or "Unknown"),
-        ("Equity tier", f"cap {tier['cap']:.2f}, {tier['layers']} layer(s)" if tier else "Unknown"),
+        ("Broker credit (not counted)", _money(account.get("credit"))),
+        ("Balance tier", f"cap {tier['cap']:.2f}, {tier['layers']} layer(s)" if tier else "Unknown"),
         ("Cap switched on", ("Yes" if cap.get("enforced") else "No") if cap else "Unknown"),
         ("Requested volume", _lots(last.get("requested")) if last else "—"),
         ("Maximum permitted", _lots(cap.get("limit"))),
@@ -98,7 +96,7 @@ def _lot_cap(app, tag, data, fresh):
 
     c = app.canvas
     columns = (right[0] + 14, right[0] + half * 0.40, right[0] + half * 0.72)
-    for x, heading in zip(columns, ("Equity", "Lot cap", "Layers")):
+    for x, heading in zip(columns, ("Balance", "Lot cap", "Layers")):
         c.text(x, y0 + 36, heading, 10, t.MUTED, True, anchor="w", tags=tag)
     bands = data.get("tiers") or []
     for i, band in enumerate(bands):

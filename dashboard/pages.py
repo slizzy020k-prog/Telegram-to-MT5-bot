@@ -49,7 +49,7 @@ HINTS = {
     "lots": "Lots for each of the four entry layers, before the multiplier.",
     "RISK_LOT_MULTIPLIER": "Every layer's lot size is multiplied by this.",
     "MAX_ORDERS_PER_SIGNAL": "The most orders one signal may open.",
-    "ENFORCE_HIGH_RISK_LOT_CAP": "Limit total lots using the built-in equity-based risk guide.",
+    "ENFORCE_HIGH_RISK_LOT_CAP": "Limit total lots using the built-in balance-based risk guide.",
     "CAP_TRADES_TO_LOT_CAP": "Open fewer layers so the total stays inside the lot cap.",
     "AUTO_ADJUST_LOTS_TO_BALANCE": "Let the copier size lots from the live balance.",
     "DAILY_LOSS_PAUSE_PCT": "Stop taking new signals after this percentage loss in a day. 0 = off.",

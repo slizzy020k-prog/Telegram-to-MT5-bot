@@ -457,8 +457,8 @@ async def test_v351_late_edit_zone_expansion_keeps_pending_limits_at_cap(tmp_pat
     assert ex.get_total_active_lots() == {"open_lots": 0.02, "pending_lots": 0.07, "total_lots": 0.09}
 
 
-def test_lot_cap_uses_total_equity_and_never_auto_closes_positions(monkeypatch):
-    """Auto lot cap uses total account equity and never auto-closes open positions if equity drops."""
+def test_lot_cap_uses_account_balance_and_never_auto_closes_positions(monkeypatch):
+    """Auto lot cap uses account balance (ignoring equity/credit) and never auto-closes open positions."""
     monkeypatch.setattr(config, "ENFORCE_HIGH_RISK_LOT_CAP", True)
     ex = MT5Executor(dry_run=False)
     ex._connected = True
@@ -480,19 +480,14 @@ def test_lot_cap_uses_total_equity_and_never_auto_closes_positions(monkeypatch):
     monkeypatch.setattr(ex, "_cap_exposure", lambda *_: 0.02)
 
     st = ex.get_risk_exposure_status()
-    assert st["capital"] == pytest.approx(103.06)
-    assert st["high_risk_lots"] == pytest.approx(0.02)
+    assert st["capital"] == pytest.approx(92.48)
+    assert st["high_risk_lots"] == pytest.approx(0.01)
     assert st["available_lots"] == pytest.approx(0.00)
 
-    # If equity shifts below the tier required for currently open 0.02 lots (e.g. drops to 85.00),
-    # new orders are blocked, and open positions are NEVER auto-closed.
+    # If balance drops while 0.02 lots are open, new orders are blocked and open positions are NEVER auto-closed.
     closed_calls = []
     monkeypatch.setattr(ex, "close_market_position", lambda *a, **kw: closed_calls.append((a, kw)) or True)
     monkeypatch.setattr(ex, "close_partial_volume", lambda *a, **kw: closed_calls.append((a, kw)) or True)
-    fin_state["equity"] = 85.00
-    st_low = ex.get_risk_exposure_status()
-    assert st_low["capital"] == pytest.approx(85.00)
-    assert st_low["high_risk_lots"] == pytest.approx(0.01)
-    assert st_low["available_lots"] == pytest.approx(0.00)
+    fin_state["balance"] = 85.00
     assert ex.allocate_4layer_lots("XAUUSD.s", base_lots=[0.01] * 4)[0] == [0.0] * 4
     assert closed_calls == []

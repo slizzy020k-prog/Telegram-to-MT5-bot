@@ -5049,9 +5049,8 @@ class MT5Executor:
         if self.dry_run or not self._connected:
             cap = self._dry_run_capital if self._dry_run_capital is not None else 200.0
         else:
-            # Scale trading and auto lot cap off total account equity (balance + credit + floating P&L).
-            eq_val = fin.get("equity")
-            cap = max(0.0, float((eq_val if eq_val is not None else fin.get("balance", 0.0)) or 0.0))
+            # Broker credit and floating equity never raise the allowance.
+            cap = max(0.0, float(fin.get("balance", 0.0) or 0.0))
 
         thresholds = calculate_risk_guide_thresholds(cap)
         lots = self.get_total_active_lots()
@@ -5078,15 +5077,13 @@ class MT5Executor:
         }
 
     def _balance_required_but_missing(self) -> bool:
-        """With equity-based sizing or the cap on, a live order needs a known, positive total equity."""
+        """With balance-based sizing or the cap on, a live order needs a known, positive balance."""
         if self.dry_run or not (
             _cfg("AUTO_ADJUST_LOTS_TO_BALANCE", AUTO_ADJUST_LOTS_TO_BALANCE)
             or _lot_cap_on()
         ):
             return False
-        fin = self.get_account_financials()
-        eq_val = fin.get("equity")
-        return _num(eq_val if eq_val is not None else fin.get("balance", 0.0), 0.0) <= 0.0
+        return _num(self.get_account_financials().get("balance", 0.0), 0.0) <= 0.0
 
     def _cap_exposure(self, direction: Optional[str], us30: bool) -> Optional[float]:
         """Lots already committed against the cap, or None when the broker cannot be asked.
@@ -5173,7 +5170,7 @@ class MT5Executor:
         cap = status["capital"]
         curr = status.get("currency", "GBP")
         if cap <= 0.0:
-            return 0.0, "Account equity unavailable or not positive; no new exposure"
+            return 0.0, "Account balance unavailable or not positive; no new exposure"
         us30 = is_us30(symbol)
         if us30:
             from us30_channel import compute_us30_auto_lot
