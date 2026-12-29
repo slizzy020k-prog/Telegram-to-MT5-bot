@@ -162,7 +162,7 @@ async def test_filled_order_is_managed_and_channel_breakeven_is_ignored(rig):
     await rig.send(501, "Move to breakeven", chat=CHAT)
     (position,) = rig.positions("XAUUSD.s")
     assert position.sl == 3616
-    rig.broker.price("XAUUSD.s", 3631)  # +50 strategy pips
+    rig.broker.price("XAUUSD.s", 3635)  # +90 strategy pips (past +80p swing BE)
     await rig.tick()
     (position,) = rig.positions("XAUUSD.s")
     assert position.sl >= 3626
@@ -327,3 +327,32 @@ def test_strategy_lab_skips_a_missed_entry():
     rows = [{"time": 1000.0, "text": GOLD_BUY, "provider": "Trading Central FX"}]
     signals, notes = lab.replay(steps, rows, lab.test_settings({}), lab.Costs())
     assert not signals and any("already past" in n for n in notes)
+
+
+def test_tcfx_uses_isolated_h1_swing_atr_and_tp_lift(rig):
+    """Trading Central FX uses H1 swing ATR (80p BE, 140p->50p trail, TP lift) without affecting other channels."""
+    import dynamic_risk
+
+    tcfx_pol = rig.ex._get_dynamic_risk_policy("XAUUSD.s", chat_id=CHAT)
+    other_pol = rig.ex._get_dynamic_risk_policy("XAUUSD.s", chat_id=-1001234567890)
+
+    assert tcfx_pol.trail_timeframe == "H1"
+    assert tcfx_pol.auto_be_enabled is True
+    assert tcfx_pol.auto_be_pips == pytest.approx(80.0)
+    assert tcfx_pol.auto_be_offset_pips == pytest.approx(15.0)
+    assert tcfx_pol.trail_min_activation_dollars == pytest.approx(8.0)
+    assert tcfx_pol.tp_trail_enabled is True
+    assert tcfx_pol.tp_lift_atr_mult == pytest.approx(1.0)
+    assert tcfx_pol.tp_lift_progress_pct == pytest.approx(0.15)
+
+    # Verify swing trail curve 140p -> 120p -> 100p -> 80p -> 65p -> 50p
+    for mfe, exp_dist in [(8.0, 14.0), (20.0, 12.0), (35.0, 10.0), (50.0, 8.0), (75.0, 6.5), (100.0, 5.0)]:
+        step = dynamic_risk.compute_dynamic_atr_trail_stop(
+            "BUY", 3600.0, 3600.0 + mfe, 3600.0 + mfe, 3580.0, 12.0, tcfx_pol, 2,
+            auto_be_threshold=8.0, auto_be_offset=1.5,
+        )
+        assert step["trail_dist"] == pytest.approx(exp_dist, abs=0.02)
+
+    # Other channels remain untouched on config defaults
+    assert other_pol.trail_timeframe != "H1"
+    assert other_pol.trail_min_activation_dollars != pytest.approx(8.0)
