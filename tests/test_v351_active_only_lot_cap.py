@@ -491,3 +491,28 @@ def test_lot_cap_uses_account_balance_and_never_auto_closes_positions(monkeypatc
     fin_state["balance"] = 85.00
     assert ex.allocate_4layer_lots("XAUUSD.s", base_lots=[0.01] * 4)[0] == [0.0] * 4
     assert closed_calls == []
+
+
+@pytest.mark.real_margin
+def test_margin_check_allows_order_when_free_margin_covers_order_and_pending_excluded(monkeypatch):
+    """When LOT_CAP_INCLUDE_PENDING is False, pending orders do not block new orders if free margin covers the order."""
+    import sys
+    from types import SimpleNamespace
+    ex_mod = sys.modules[MT5Executor.__module__]
+
+    monkeypatch.setattr(config, "LOT_CAP_INCLUDE_PENDING", False)
+    ex = MT5Executor(dry_run=False)
+    ex._connected = True
+    fake_mt5 = SimpleNamespace(
+        account_info=lambda: SimpleNamespace(margin_free=6.00),
+        orders_get=lambda: [SimpleNamespace(symbol="XAUUSD", type=2, volume_current=0.01, price_open=3500.0) for _ in range(10)],
+    )
+    monkeypatch.setattr(ex_mod, "mt5", fake_mt5)
+    monkeypatch.setattr(ex, "_required_margin", lambda *a, **kw: 5.58)
+
+    assert ex._margin_shortfall({"symbol": "XAUUSD", "type": 0, "volume": 0.01, "price": 3500.0}) is None
+
+    # Still blocks when free margin itself is below the single order's requirement (e.g. 3.28 < 5.58)
+    fake_mt5.account_info = lambda: SimpleNamespace(margin_free=3.28)
+    err = ex._margin_shortfall({"symbol": "XAUUSD", "type": 0, "volume": 0.01, "price": 3500.0})
+    assert err is not None and "insufficient free margin" in err

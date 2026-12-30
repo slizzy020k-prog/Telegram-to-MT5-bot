@@ -1678,21 +1678,23 @@ class MT5Executor:
         buys = {_mt5_const("ORDER_TYPE_BUY", 0), _mt5_const("ORDER_TYPE_BUY_LIMIT", 2),
                 _mt5_const("ORDER_TYPE_BUY_STOP", 4), _mt5_const("ORDER_TYPE_BUY_STOP_LIMIT", 6)}
         reserved = 0.0
-        for order in orders:
-            other = str(getattr(order, "symbol", "") or "")
-            other_type = _int_num(getattr(order, "type", -1), -1)
-            # US30 buy and sell stops are one-cancels-the-other: only one side can fill.
-            if is_us30(symbol) and is_us30(other) and (other_type in buys) != (order_type in buys):
-                continue
-            margin = self._required_margin(
-                other_type, other, getattr(order, "volume_current", 0.0), getattr(order, "price_open", 0.0)
-            )
-            if margin is None:
-                return f"MT5 could not calculate the margin reserved by a pending {other} order"
-            reserved += margin
+        if bool(_cfg("LOT_CAP_INCLUDE_PENDING", True)):
+            for order in orders:
+                other = str(getattr(order, "symbol", "") or "")
+                other_type = _int_num(getattr(order, "type", -1), -1)
+                # US30 buy and sell stops are one-cancels-the-other: only one side can fill.
+                if is_us30(symbol) and is_us30(other) and (other_type in buys) != (order_type in buys):
+                    continue
+                margin = self._required_margin(
+                    other_type, other, getattr(order, "volume_current", 0.0), getattr(order, "price_open", 0.0)
+                )
+                if margin is None:
+                    return f"MT5 could not calculate the margin reserved by a pending {other} order"
+                reserved += margin
         if needed + reserved > float(free) + 1e-9:
+            pend_note = f", pending orders need {reserved:.2f}" if reserved > 0.0 else ""
             return (
-                f"insufficient free margin: order needs {needed:.2f}, pending orders need {reserved:.2f}, "
+                f"insufficient free margin: order needs {needed:.2f}{pend_note}, "
                 f"free {float(free):.2f}"
             )
         return None
