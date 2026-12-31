@@ -515,7 +515,8 @@ class PagesMixin:
         self._box(boxes[3], "RISK OVERVIEW", t.GREEN)
         self._overview_box = boxes[3]
         self._risk_marks = {}
-        step = min(34, (half_h - 32) / 8)
+        max_rows = max(len(SIZING) + 1, len(ACCOUNT), len(TRADE))
+        step = min(34, (half_h - 32) / max_rows)
         bx0, by0, bx1, _ = boxes[0]
         c.text(bx0 + 14, by0 + 28 + step / 2, "Lots  L1 · L2 · L3 · L4", 10, t.TEXT, anchor="w")
         cell = min(56, (bx1 - bx0 - 170) / 4)
