@@ -39,12 +39,13 @@ ACCOUNT = ("DAILY_LOSS_PAUSE_PCT", "EMERGENCY_CUTOFF_LOSS_PCT", "FLOAT_LOSS_FORC
            "DAILY_LOSS_LIMIT_GBP", "DAILY_LOSS_CLOSE_OPEN_TRADES")
 TRADE = ("BE_AFTER_TP1", "BE_OFFSET_PIPS", "DYNAMIC_ATR_TRAIL_ENABLED", "DYNAMIC_ATR_BE_LOCK_ENABLED",
          "DYNAMIC_ATR_AUTO_BE_ENABLED", "R_LOCK_ENABLED", "DYNAMIC_ATR_MFE_LOCK_ENABLED",
-         "MANAGE_MANUAL_TRADES_ATR")
+         "MANAGE_MANUAL_TRADES_ATR", "SWING_TRADE_MODE")
 PROTECTIONS = (("DAILY_LOSS_PAUSE_PCT", "Daily loss pause"), ("EMERGENCY_CUTOFF_LOSS_PCT", "Drawdown cut-off"),
                ("FLOAT_LOSS_FORCE_CLOSE_PCT", "Floating loss close"), ("DAILY_LOSS_LIMIT_GBP", "Daily money limit"),
                ("ENFORCE_HIGH_RISK_LOT_CAP", "Lot cap"), ("BE_AFTER_TP1", "Breakeven"),
                ("DYNAMIC_ATR_TRAIL_ENABLED", "ATR trail"), ("DYNAMIC_ATR_BE_LOCK_ENABLED", "ATR BE lock"),
-               ("R_LOCK_ENABLED", "R-Lock"), ("DYNAMIC_ATR_MFE_LOCK_ENABLED", "MFE lock"))
+               ("R_LOCK_ENABLED", "R-Lock"), ("DYNAMIC_ATR_MFE_LOCK_ENABLED", "MFE lock"),
+               ("SWING_TRADE_MODE", "Swing mode"))
 HINTS = {
     "lots": "Lots for each of the four entry layers, before the multiplier.",
     "RISK_LOT_MULTIPLIER": "Every layer's lot size is multiplied by this.",
@@ -60,6 +61,7 @@ HINTS = {
     "BE_AFTER_TP1": "Move stops to breakeven once the first target is reached.",
     "BE_OFFSET_PIPS": "How far past entry the breakeven stop is placed.",
     "DYNAMIC_ATR_TRAIL_ENABLED": "Trail stops using recent volatility (ATR).",
+    "SWING_TRADE_MODE": "Use slow H1 swing ATR (100p BE, 160p->55p trail up to 1000p).",
     "DYNAMIC_ATR_BE_LOCK_ENABLED": "Lock breakeven early based on volatility.",
     "DYNAMIC_ATR_AUTO_BE_ENABLED": "The engine's automatic breakeven rule.",
     "R_LOCK_ENABLED": "Raise a profit floor as trades gain multiples of their risk.",

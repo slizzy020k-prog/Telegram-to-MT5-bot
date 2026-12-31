@@ -8248,6 +8248,7 @@ _KNOWN_SAVED_COMMANDS = {
     "/rlock", "rlock",
     "/losslimit", "losslimit", "/drawdown", "drawdown", "/ddcap", "ddcap",
     "/lotcap", "lotcap", "/riskcap", "riskcap", "/tradecap", "tradecap",
+    "/swing", "swing", "/swingmode", "swingmode",
     "/blackout", "blackout", "/entryblackout", "entryblackout",
     "/autoadjust", "autoadjust", "/autolots", "autolots", "/autolotcap", "autolotcap",
     "/dynamicrisk", "dynamicrisk", "/atrsltp", "atrsltp", "/atrrisk", "atrrisk",
@@ -8274,6 +8275,7 @@ _KNOWN_SAVED_PREFIXES = (
     "/rlock ", "rlock ",
     "/losslimit ", "losslimit ", "/drawdown ", "drawdown ", "/ddcap ", "ddcap ",
     "/lotcap ", "lotcap ", "/riskcap ", "riskcap ", "/tradecap ", "tradecap ",
+    "/swing ", "swing ", "/swingmode ", "swingmode ",
     "/blackout ", "blackout ", "/entryblackout ", "entryblackout ",
     "/autoadjust ", "autoadjust ", "/autolots ", "autolots ", "/autolotcap ", "autolotcap ",
     "/dynamicrisk ", "dynamicrisk ", "/atrsltp ", "atrsltp ", "/atrrisk ", "atrrisk ",
@@ -8745,6 +8747,33 @@ async def handle_saved_messages_command(event: Any) -> None:
                 f"{bool(getattr(_cfg_mod, 'ENFORCE_HIGH_RISK_LOT_CAP', False))}"
             )
         await event.reply(reply_msg)
+        return
+
+    # LIVE CONTROL: /swing [on|off] — toggle 1000-pip Swing Trade Mode
+    if text in ("/swing", "swing", "/swingmode", "swingmode") or text.startswith(
+        ("/swing ", "swing ", "/swingmode ", "swingmode ")
+    ):
+        _cfg_mod = sys.modules.get("config") or config
+        parts = text.split(maxsplit=1)
+        arg = parts[1].strip().lower() if len(parts) > 1 else ""
+        cur_sw = bool(getattr(_cfg_mod, "SWING_TRADE_MODE", False))
+        if arg in ("on", "true", "1", "enable", "yes"):
+            setattr(_cfg_mod, "SWING_TRADE_MODE", True)
+            setattr(config, "SWING_TRADE_MODE", True)
+            logger.info("[/swing] SWING_TRADE_MODE updated to True")
+            await event.reply(
+                "🌊 **Swing Trade Mode: ON**\n"
+                "• Timeframe: `H1` | Auto-BE: `+100p` (locks `+20p`)\n"
+                "• Slow Trail: `160p -> 55p` up to `+1,000p` + Quick TP Lift"
+            )
+        elif arg in ("off", "false", "0", "disable", "no"):
+            setattr(_cfg_mod, "SWING_TRADE_MODE", False)
+            setattr(config, "SWING_TRADE_MODE", False)
+            logger.info("[/swing] SWING_TRADE_MODE updated to False")
+            await event.reply("⚡ **Swing Trade Mode: OFF** — reverted to standard `.env` ATR settings.")
+        else:
+            badge = "🌊 ON (`H1`, `+100p` BE, `160p -> 55p` up to `1000p`)" if cur_sw else "⚡ OFF (Standard `.env` ATR)"
+            await event.reply(f"🎛️ **Swing Trade Mode:** {badge}\n• Toggle with `/swing on` or `/swing off`.")
         return
 
     # LIVE CONTROL: /blackout [on|off] — toggle the entry blackout window

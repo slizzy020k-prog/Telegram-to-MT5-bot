@@ -649,6 +649,7 @@ DYNAMIC_ATR_TRAIL_STEP_DOLLARS: float = _env_float(
 TRAILING_PROFILE: str = _env_choice(
     "TRAILING_PROFILE", "baseline", ("BASELINE", "T2", "T3")
 ).lower()
+SWING_TRADE_MODE: bool = _env_bool("SWING_TRADE_MODE", False)
 
 _TRAILING_PROFILE_PRESETS: Dict[str, Tuple[float, float]] = {
     "t2": (1.00, 5.50),

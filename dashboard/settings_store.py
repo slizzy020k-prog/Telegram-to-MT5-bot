@@ -62,6 +62,7 @@ RISK_FIELDS: Tuple[Field, ...] = (
     Field("DYNAMIC_ATR_AUTO_BE_ENABLED", "Automatic breakeven", "bool", "false"),
     Field("DYNAMIC_ATR_MFE_LOCK_ENABLED", "MFE profit lock", "bool", "false"),
     Field("MANAGE_MANUAL_TRADES_ATR", "Monitor manual positions", "bool", "false"),
+    Field("SWING_TRADE_MODE", "Swing trade mode (1000p slow H1 ATR)", "bool", "false"),
 )
 SYMBOL_FIELDS: Tuple[Field, ...] = (
     Field("DEFAULT_SYMBOL", "GOLD / XAUUSD", "symbol", "XAUUSD"),

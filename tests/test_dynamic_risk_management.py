@@ -1319,3 +1319,31 @@ def test_milestone_floor_never_chokes_atr_trail_when_tp1_is_across_live_price():
     assert res_clear["milestone_floor"] == pytest.approx(3598.00)
     assert res_clear["stop_source"] == "MILESTONE_FLOOR"
     assert res_clear["candidate_sl"] == pytest.approx(3598.00)
+
+
+def test_swing_trade_mode_uses_slow_h1_atr_for_1000_pip_moves(monkeypatch):
+    """SWING_TRADE_MODE=True switches ATR to H1, +100p BE (+20p lock), and 160p->55p curve up to +1000p."""
+    import config
+    import mt5_executor
+
+    ex = mt5_executor.MT5Executor(dry_run=True)
+    monkeypatch.setattr(config, "SWING_TRADE_MODE", True)
+    pol = ex._get_dynamic_risk_policy("XAUUSD")
+
+    assert pol.trail_timeframe == "H1"
+    assert pol.auto_be_enabled is True
+    assert pol.auto_be_pips == pytest.approx(100.0)
+    assert pol.auto_be_offset_pips == pytest.approx(20.0)
+    assert pol.trail_min_activation_dollars == pytest.approx(10.0)
+    assert pol.tp_trail_enabled is True
+
+    for mfe, exp_dist in [(10.0, 16.0), (25.0, 14.0), (40.0, 12.0), (60.0, 9.5), (80.0, 7.5), (100.0, 5.5)]:
+        step = dynamic_risk.compute_dynamic_atr_trail_stop(
+            "BUY", 3500.0, 3500.0 + mfe, 3500.0 + mfe, 3480.0, 12.0, pol, 2,
+            auto_be_threshold=10.0, auto_be_offset=2.0,
+        )
+        assert step["trail_dist"] == pytest.approx(exp_dist, abs=0.02)
+
+    monkeypatch.setattr(config, "SWING_TRADE_MODE", False)
+    std_pol = ex._get_dynamic_risk_policy("XAUUSD")
+    assert std_pol.trail_timeframe != "H1"
