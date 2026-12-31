@@ -1322,7 +1322,7 @@ def test_milestone_floor_never_chokes_atr_trail_when_tp1_is_across_live_price():
 
 
 def test_swing_trade_mode_uses_slow_h1_atr_for_1000_pip_moves(monkeypatch):
-    """SWING_TRADE_MODE=True switches ATR to H1, +100p BE (+20p lock), and 160p->55p curve up to +1000p."""
+    """SWING_TRADE_MODE=True switches ATR to H1, +100p BE (+20p lock), and 180p->70p curve up to +1200p."""
     import config
     import mt5_executor
 
@@ -1337,9 +1337,9 @@ def test_swing_trade_mode_uses_slow_h1_atr_for_1000_pip_moves(monkeypatch):
     assert pol.trail_min_activation_dollars == pytest.approx(10.0)
     assert pol.tp_trail_enabled is True
 
-    for mfe, exp_dist in [(10.0, 16.0), (25.0, 14.0), (40.0, 12.0), (60.0, 9.5), (80.0, 7.5), (100.0, 5.5)]:
+    for mfe, exp_dist in [(10.0, 18.0), (35.0, 16.0), (55.0, 13.5), (75.0, 11.0), (95.0, 9.0), (120.0, 7.0)]:
         step = dynamic_risk.compute_dynamic_atr_trail_stop(
-            "BUY", 3500.0, 3500.0 + mfe, 3500.0 + mfe, 3480.0, 12.0, pol, 2,
+            "BUY", 3500.0, 3500.0 + mfe, 3500.0 + mfe, 3480.0, 15.0, pol, 2,
             auto_be_threshold=10.0, auto_be_offset=2.0,
         )
         assert step["trail_dist"] == pytest.approx(exp_dist, abs=0.02)

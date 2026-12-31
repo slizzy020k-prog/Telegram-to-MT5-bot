@@ -61,7 +61,7 @@ HINTS = {
     "BE_AFTER_TP1": "Move stops to breakeven once the first target is reached.",
     "BE_OFFSET_PIPS": "How far past entry the breakeven stop is placed.",
     "DYNAMIC_ATR_TRAIL_ENABLED": "Trail stops using recent volatility (ATR).",
-    "SWING_TRADE_MODE": "Use slow H1 swing ATR (100p BE, 160p->55p trail up to 1000p).",
+    "SWING_TRADE_MODE": "Use slow H1 swing ATR (100p BE, 180p->70p trail up to 1200p).",
     "DYNAMIC_ATR_BE_LOCK_ENABLED": "Lock breakeven early based on volatility.",
     "DYNAMIC_ATR_AUTO_BE_ENABLED": "The engine's automatic breakeven rule.",
     "R_LOCK_ENABLED": "Raise a profit floor as trades gain multiples of their risk.",
